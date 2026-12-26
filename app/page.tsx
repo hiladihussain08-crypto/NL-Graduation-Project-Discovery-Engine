@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FIELDS, FIELD_KEYS, FieldKey, getField, labelFor } from "@/lib/codebook";
 import { Item, Tagged, agreement, countBy, crosstab, effective, rankOpportunities } from "@/lib/analyze";
 import { parseCSV, toCSV } from "@/lib/csv";
@@ -10,14 +10,14 @@ const BATCH = 8;
 const MAX_ITEMS = 120;
 const GOLD_FIELDS: FieldKey[] = ["sentiment_type", "group_type", "stuck_step", "settle_method"];
 const DEFAULT_INFLUENCE: Record<string, number> = {
-  added_late: 4,
-  unseen: 4,
+  added_late: 5,
+  unseen: 5,
+  paid_not_recorded: 5,
   amount_disputed: 3,
-  intent_delay: 2,
+  intent_delay: 1,
   payment_friction: 1,
-  paid_not_recorded: 4,
 };
-
+type ThemeChoice = "auto" | "light" | "dark";
 type Tab = "input" | "results" | "dashboard" | "validate";
 
 function download(name: string, content: string) {
@@ -37,16 +37,41 @@ function Bars({ counts, field }: { counts: Record<string, number>; field: FieldK
     <div>
       {entries.map(([v, n]) => (
         <div className="bar-row" key={v}>
-          <span>{labelFor(field, v)}</span>
-          <div className="bar-track">
+          <span className="bar-label">{labelFor(field, v)}</span>
+          <div className="bar-track" role="presentation">
             <div className="bar-fill" style={{ width: `${(n / total) * 100}%` }} />
           </div>
-          <span>
-            {n} ({Math.round((n / total) * 100)}%)
-          </span>
+          <span className="bar-count">{n} of {total}</span>
         </div>
       ))}
     </div>
+  );
+}
+
+function SegmentedHelp({ step, value, onChange }: { step: string; value: number; onChange: (v: number) => void }) {
+  const options: [number, string][] = [
+    [1, "Not really"],
+    [3, "Somewhat"],
+    [5, "Yes"],
+  ];
+  return (
+    <fieldset className="segmented">
+      <legend>Can the app help?</legend>
+      <div className="segmented-options">
+        {options.map(([v, label]) => (
+          <label className="segment" key={v}>
+            <input
+              type="radio"
+              name={`help-${step}`}
+              value={v}
+              checked={value === v}
+              onChange={() => onChange(v)}
+            />
+            <span>{label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 
@@ -60,6 +85,29 @@ export default function Home() {
   const [error, setError] = useState("");
   const [influence, setInfluence] = useState<Record<string, number>>(DEFAULT_INFLUENCE);
   const [xRow, setXRow] = useState<FieldKey>("group_type");
+  const [theme, setTheme] = useState<ThemeChoice>("auto");
+
+  useEffect(() => {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem("theme");
+    } catch {
+      // Storage may be unavailable; keep the system setting.
+    }
+    const choice: ThemeChoice = saved === "light" || saved === "dark" || saved === "auto" ? saved : "auto";
+    setTheme(choice);
+    document.documentElement.dataset.theme = choice;
+  }, []);
+
+  function chooseTheme(choice: ThemeChoice) {
+    setTheme(choice);
+    document.documentElement.dataset.theme = choice;
+    try {
+      localStorage.setItem("theme", choice);
+    } catch {
+      // Ignore storage errors and still apply the choice for this visit.
+    }
+  }
 
   const done = useMemo(() => tagged.filter((t) => !t.error), [tagged]);
   const failed = useMemo(() => tagged.filter((t) => t.error), [tagged]);
@@ -178,6 +226,15 @@ export default function Home() {
   const goldCount = done.filter((t) => t.gold && Object.keys(t.gold).length).length;
   const corrected = done.filter((t) => t.overrides && Object.keys(t.overrides).length);
   const lowConf = done.filter((t) => t.confidence === "low").length;
+  const stuckTotal = opps.reduce((sum, o) => sum + o.count, 0);
+  const top = opps[0];
+  const sentimentCounts = countBy(done, "sentiment_type");
+  const sentimentTotal = Object.values(sentimentCounts).reduce((a, b) => a + b, 0);
+  const sentimentOrder: { value: string; label: string; status: "error" | "warning" | "success" }[] = [
+    { value: "complaint", label: "Complaint", status: "error" },
+    { value: "neutral", label: "Neutral story / question", status: "warning" },
+    { value: "success", label: "Success story", status: "success" },
+  ];
 
   function exportResults() {
     const head = ["id", "source", "text", ...FIELD_KEYS.map((k) => `ai_${k}`), ...FIELD_KEYS.map((k) => `final_${k}`), "reason", "quote", "confidence", "correction_note"];
@@ -203,364 +260,470 @@ export default function Home() {
   }
 
   const TABS: [Tab, string][] = [
-    ["input", "1. Input"],
-    ["results", `2. Tagged posts${tagged.length ? ` (${tagged.length})` : ""}`],
-    ["dashboard", "3. Themes & opportunities"],
-    ["validate", "4. Validate (golden set)"],
+    ["input", "1 Add posts"],
+    ["results", "2 Review labels"],
+    ["dashboard", "3 What we found"],
+    ["validate", "4 Check the AI"],
   ];
 
   return (
-    <main>
-      <h1>Shared-Expense Discovery Engine</h1>
-      <p className="lead">
-        Paste public posts about splitting money in India, tag them against an editable codebook, and see which step of the
-        settlement chain keeps balances open. Built for the Google Pay growth case: shared expenses settled within 7 days.
-      </p>
-
-      <div className="tabs" role="tablist">
-        {TABS.map(([k, label]) => (
-          <button key={k} role="tab" aria-selected={tab === k} className="tab" onClick={() => setTab(k)}>
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {error && <div className="err">{error}</div>}
-
-      {tab === "input" && (
-        <section>
-          <div className="card">
-            <h3 style={{ marginTop: 0 }}>Try it in one click</h3>
-            <p className="muted">Loads 12 illustrative posts written for this demo. They are synthetic, not real evidence.</p>
-            <button className="btn ghost" onClick={loadSample}>
-              Load demo posts
-            </button>
-          </div>
-
-          <div className="card">
-            <h3 style={{ marginTop: 0 }}>Paste posts</h3>
-            <p className="muted">Separate posts with a blank line. Public text only: no names, phone numbers, UPI IDs or payment details.</p>
-            <textarea value={raw} onChange={(e) => setRaw(e.target.value)} placeholder={"First post…\n\nSecond post…"} />
-            <div className="row" style={{ marginTop: 8 }}>
-              <button className="btn ghost" onClick={loadText} disabled={!raw.trim()}>
-                Load pasted posts
-              </button>
-            </div>
-          </div>
-
-          <div className="card">
-            <h3 style={{ marginTop: 0 }}>Upload CSV</h3>
-            <p className="muted">
-              Needs a <code>text</code> column. Optional: <code>id</code>, <code>source</code>, and hand labels as <code>gold_stuck_step</code>,
-              <code> gold_group_type</code>, etc.
+    <>
+      <main>
+        <header className="app-header">
+          <div>
+            <h1>Shared-Expense Discovery Engine</h1>
+            <p className="lead">
+              Add public posts about splitting money in India. The AI labels each post so you can see what gets in the way of settling.
             </p>
-            <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && loadCSV(e.target.files[0])} />
           </div>
+          <fieldset className="theme-switch">
+            <legend>Theme</legend>
+            <div className="theme-options">
+              {(["auto", "light", "dark"] as ThemeChoice[]).map((choice) => (
+                <label className="theme-option" key={choice}>
+                  <input
+                    type="radio"
+                    name="theme"
+                    value={choice}
+                    checked={theme === choice}
+                    onChange={() => chooseTheme(choice)}
+                  />
+                  <span>{choice === "auto" ? "Auto" : choice === "light" ? "Light" : "Dark"}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </header>
 
-          <div className="card">
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <div>
-                <strong>{items.length}</strong> posts loaded <span className="muted">(max {MAX_ITEMS})</span>
-              </div>
-              <button className="btn" onClick={runTagging} disabled={busy || items.length === 0}>
-                {busy ? progress || "Working…" : "Tag with AI"}
+        <div className="tabs" role="tablist">
+          {TABS.map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={tab === k} className="tab" onClick={() => setTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {error && (
+          <div className="notice notice-error" role="alert">
+            <span className="status-dot error" aria-hidden="true" />
+            <span><strong>Could not finish:</strong> {error}</span>
+          </div>
+        )}
+
+        {tab === "input" && (
+          <section className="stack">
+            <div className="card">
+              <h2>Try it with demo posts</h2>
+              <p className="muted" style={{ marginBottom: 16 }}>
+                Loads 12 made-up posts so you can try the tool. Do not count them as real evidence.
+              </p>
+              <button className="btn btn-secondary" onClick={loadSample}>
+                Load demo posts
               </button>
             </div>
-            <div className="note">
-              Public posts over-represent complaints, and quick settlements leave no trace. The engine tags every post as complaint, neutral or
-              success so you can see that bias instead of hiding it. It cannot see silent successes, so state that limit in your findings.
-            </div>
-          </div>
-        </section>
-      )}
 
-      {tab === "results" && (
-        <section>
-          {tagged.length === 0 ? (
-            <p className="muted">Nothing tagged yet.</p>
-          ) : (
-            <>
-              <div className="row" style={{ marginBottom: 8 }}>
-                <button className="btn ghost" onClick={exportResults}>
-                  Download tagged CSV
+            <div className="card">
+              <h2>Paste posts</h2>
+              <p className="muted" style={{ marginBottom: 16 }}>
+                Put a blank line between posts. Use public text only: no names, phone numbers, UPI IDs or payment details.
+              </p>
+              <textarea value={raw} onChange={(e) => setRaw(e.target.value)} placeholder={"First post…\n\nSecond post…"} />
+              <div className="row" style={{ marginTop: 16 }}>
+                <button className="btn btn-secondary" onClick={loadText} disabled={!raw.trim()}>
+                  Load pasted posts
                 </button>
-                <span className="muted">
-                  {done.length} tagged · {lowConf} low-confidence · {corrected.length} corrected by you · {failed.length} failed
+              </div>
+            </div>
+
+            <div className="card">
+              <h2>Upload a CSV file</h2>
+              <p className="muted" style={{ marginBottom: 16 }}>
+                Needs a <code>text</code> column. Optional: <code>id</code>, <code>source</code>, and your own labels in <code>gold_stuck_step</code>,
+                {" "}<code>gold_group_type</code>, etc.
+              </p>
+              <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && loadCSV(e.target.files[0])} />
+            </div>
+
+            <div className="card">
+              <div className="row-between">
+                <div>
+                  <strong>{items.length}</strong> posts loaded <span className="muted">(max {MAX_ITEMS})</span>
+                </div>
+                <button className="btn" onClick={runTagging} disabled={busy || items.length === 0}>
+                  {busy ? progress || "Working…" : "Tag with AI"}
+                </button>
+              </div>
+              {items.length > 0 && !busy && (
+                <p className="muted" style={{ marginTop: 16 }}>
+                  Ready to label. Check every label before you use the results.
+                </p>
+              )}
+              <div className="notice" style={{ marginTop: 16 }}>
+                <span className="status-dot warning" aria-hidden="true" />
+                <span>
+                  Public posts are mostly from people who are annoyed. Fast, quiet settlements rarely get posted, so this view misses them.
                 </span>
               </div>
-              <p className="muted">Disagree with a label? Change it and add why. Corrections feed the Evidence Log export.</p>
-              <div className="scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Post</th>
-                      <th>Labels (AI, editable)</th>
-                      <th>Why</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tagged.map((t) => (
-                      <tr key={t.id}>
-                        <td style={{ minWidth: 260, maxWidth: 360 }}>
-                          <div className="muted">
-                            {t.id} · {t.source}
-                          </div>
-                          {t.text}
-                        </td>
-                        {t.error ? (
-                          <td colSpan={2} className="err">
-                            {t.error}
-                          </td>
-                        ) : (
-                          <>
-                            <td style={{ minWidth: 300 }}>
-                              <div className="grid2" style={{ gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                                {FIELDS.map((f) => (
-                                  <label key={f.key} className="muted" style={{ fontSize: "0.78rem" }}>
-                                    {f.label}
-                                    <select
-                                      value={effective(t)[f.key]}
-                                      onChange={(e) => override(t.id, f.key, e.target.value)}
-                                      style={t.overrides?.[f.key] ? { borderColor: "var(--warn)" } : undefined}
-                                    >
-                                      {f.values.map((v) => (
-                                        <option key={v.value} value={v.value}>
-                                          {v.label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                ))}
-                              </div>
-                            </td>
-                            <td style={{ minWidth: 220 }}>
-                              <span className={`pill ${t.confidence}`}>{t.confidence} confidence</span>
-                              <div>{t.reason}</div>
-                              {t.quote && <div className="quote">“{t.quote}”</div>}
-                              {t.overrides && Object.keys(t.overrides).length > 0 && (
-                                <input type="text" placeholder="Why did you correct it?" value={t.correctionNote ?? ""} onChange={(e) => setNote(t.id, e.target.value)} style={{ marginTop: 6 }} />
-                              )}
-                            </td>
-                          </>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </section>
-      )}
+            </div>
+          </section>
+        )}
 
-      {tab === "dashboard" && (
-        <section>
-          {done.length === 0 ? (
-            <p className="muted">Tag some posts first.</p>
-          ) : (
-            <>
+        {tab === "results" && (
+          <section>
+            <p className="lead" style={{ marginBottom: 16 }}>
+              Check the labels the AI gave each post. Changed one? Say why.
+            </p>
+            {tagged.length === 0 ? (
               <div className="card">
-                <h3 style={{ marginTop: 0 }}>Post type (bias check)</h3>
-                <Bars counts={countBy(done, "sentiment_type")} field="sentiment_type" />
-                <p className="muted">If complaints dominate, remember that people post when annoyed. Quick, quiet settlements are mostly invisible here.</p>
+                <p className="muted">No posts labelled yet.</p>
               </div>
-
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>Where expenses got stuck</h3>
-                <Bars counts={countBy(done, "stuck_step")} field="stuck_step" />
-              </div>
-
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>Ranked opportunity areas</h3>
-                <p className="muted">
-                  Score = share of blocked posts × how much the product could influence that step (your 1–5 judgement, editable). Constraints apply:
-                  no reminders, no incentives, no UPI changes.
-                </p>
-                <div className="scroll">
+            ) : (
+              <>
+                <div className="card">
+                  <div className="row-between">
+                    <button className="btn btn-secondary" onClick={exportResults}>
+                      Download tagged CSV
+                    </button>
+                    <span className="muted">
+                      {done.length} tagged · {lowConf} need a closer look · {corrected.length} changed by you · {failed.length} failed
+                    </span>
+                  </div>
+                </div>
+                <div className="card scroll">
                   <table>
                     <thead>
                       <tr>
-                        <th>Stuck step</th>
-                        <th>Posts</th>
-                        <th>Share of blocked</th>
-                        <th>Product influence (1–5)</th>
-                        <th>Score</th>
+                        <th>Post</th>
+                        <th>Labels (AI, editable)</th>
+                        <th>Why</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {opps.map((o) => (
-                        <tr key={o.step}>
-                          <td>{labelFor("stuck_step", o.step)}</td>
-                          <td>{o.count}</td>
-                          <td>{o.share.toFixed(0)}%</td>
-                          <td>
-                            <select value={o.influence} onChange={(e) => setInfluence({ ...influence, [o.step]: Number(e.target.value) })} style={{ width: 70 }}>
-                              {[1, 2, 3, 4, 5].map((n) => (
-                                <option key={n}>{n}</option>
-                              ))}
-                            </select>
+                      {tagged.map((t) => (
+                        <tr key={t.id}>
+                          <td style={{ minWidth: 260, maxWidth: 360 }}>
+                            <div className="muted">
+                              {t.id} · {t.source}
+                            </div>
+                            {t.text}
                           </td>
-                          <td>
-                            <strong>{o.score.toFixed(0)}</strong>
-                          </td>
+                          {t.error ? (
+                            <td colSpan={2} className="notice notice-error">{t.error}</td>
+                          ) : (
+                            <>
+                              <td style={{ minWidth: 300 }}>
+                                <div className="stack" style={{ gap: 8 }}>
+                                  {FIELDS.map((f) => (
+                                    <label key={f.key} className="muted" style={{ fontSize: "0.82rem" }}>
+                                      {f.label}
+                                      <select
+                                        value={effective(t)[f.key]}
+                                        onChange={(e) => override(t.id, f.key, e.target.value)}
+                                        className={t.overrides?.[f.key] ? "changed" : undefined}
+                                      >
+                                        {f.values.map((v) => (
+                                          <option key={v.value} value={v.value}>
+                                            {v.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                  ))}
+                                </div>
+                              </td>
+                              <td style={{ minWidth: 220 }}>
+                                <span className={`pill ${t.confidence}`}>
+                                  {t.confidence === "high" ? "High" : t.confidence === "medium" ? "Medium" : "Low"} confidence
+                                </span>
+                                <div style={{ marginTop: 8 }}>{t.reason}</div>
+                                {t.quote && <div className="quote" style={{ marginTop: 8 }}>“{t.quote}”</div>}
+                                {t.overrides && Object.keys(t.overrides).length > 0 && (
+                                  <input type="text" placeholder="Why did you change it?" value={t.correctionNote ?? ""} onChange={(e) => setNote(t.id, e.target.value)} style={{ marginTop: 8 }} />
+                                )}
+                              </td>
+                            </>
+                          )}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-                <p className="muted">Default influence values are starting guesses, not findings. Change them and explain your reasoning in the deck.</p>
-              </div>
+              </>
+            )}
+          </section>
+        )}
 
-              <div className="grid2">
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>How they settled</h3>
-                  <Bars counts={countBy(done, "settle_method")} field="settle_method" />
-                </div>
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>Trust in the numbers</h3>
-                  <Bars counts={countBy(done, "trust_signal")} field="trust_signal" />
-                  <h3>Awkwardness mentioned</h3>
-                  <Bars counts={countBy(done, "awkwardness")} field="awkwardness" />
-                </div>
-              </div>
-
+        {tab === "dashboard" && (
+          <section className="findings">
+            {done.length === 0 ? (
               <div className="card">
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <h3 style={{ margin: 0 }}>Stuck step by …</h3>
-                  <select value={xRow} onChange={(e) => setXRow(e.target.value as FieldKey)} style={{ width: 220 }}>
-                    {FIELDS.filter((f) => f.key !== "stuck_step").map((f) => (
-                      <option key={f.key} value={f.key}>
-                        {f.label}
-                      </option>
-                    ))}
-                  </select>
+                <p className="muted">Add posts and tag them first.</p>
+                <button className="btn btn-secondary" style={{ marginTop: 16 }} onClick={() => setTab("input")}>
+                  Go to Add posts
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="row" style={{ marginBottom: 16 }}>
+                  <span className="chip">Based on {done.length} posts</span>
                 </div>
-                <div className="scroll">
+
+                {done.length < 30 && (
+                  <div className="notice" role="status">
+                    <span className="status-dot warning" aria-hidden="true" />
+                    <span>Early read. Add more posts (aim for 100) before drawing conclusions.</span>
+                  </div>
+                )}
+
+                <div className="card">
+                  <h2>Where to focus first</h2>
+                  {top ? (
+                    <>
+                      <p className="answer-reason">{labelFor("stuck_step", top.step)}</p>
+                      <p className="answer-line">
+                        Happens in {top.count} of {stuckTotal} stuck posts,{" "}
+                        {(influence[top.step] ?? 3) === 1 ? "but the app can do little about it." : "and the app can help."}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="muted" style={{ marginTop: 16 }}>No stuck posts yet.</p>
+                  )}
+                </div>
+
+                <div className="card">
+                  <h2>Why expenses stay unpaid</h2>
+                  <p className="muted" style={{ marginTop: 8 }}>
+                    {"Could Google Pay's app help with this? Reminders, rewards and payment changes are not allowed."}
+                  </p>
+                  <p className="muted small" style={{ marginTop: 8 }}>
+                    Starting guesses. Change them to match your view.
+                  </p>
+                  <p className="muted small" style={{ marginTop: 8 }}>
+                    Ordered by how often it happens and whether the app can help.
+                  </p>
+                  <ol className="reason-list">
+                    {opps.map((o, i) => {
+                      const definition = getField("stuck_step").values.find((v) => v.value === o.step)?.definition ?? "";
+                      const help = influence[o.step] ?? 3;
+                      return (
+                        <li className="reason-row" key={o.step}>
+                          <div className="reason-head">
+                            <h3>{labelFor("stuck_step", o.step)}</h3>
+                            {i === 0 && <span className="chip chip-focus">Focus first</span>}
+                          </div>
+                          <p className="reason-def">{definition}</p>
+                          <div className="bar-row count-bar">
+                            <div className="bar-track" role="presentation">
+                              <div className="bar-fill" style={{ width: `${(o.count / (stuckTotal || 1)) * 100}%` }} />
+                            </div>
+                            <span className="bar-count">{o.count} of {stuckTotal}</span>
+                          </div>
+                          <SegmentedHelp
+                            step={o.step}
+                            value={help}
+                            onChange={(v) => setInfluence({ ...influence, [o.step]: v })}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+
+                <div className="card">
+                  <h2>What people posted</h2>
+                  <div className="stacked-bar" role="presentation">
+                    {sentimentOrder.map((s) => {
+                      const n = sentimentCounts[s.value] ?? 0;
+                      return n > 0 ? (
+                        <div
+                          key={s.value}
+                          className={`stacked-segment ${s.status}`}
+                          style={{ width: `${(n / (sentimentTotal || 1)) * 100}%` }}
+                          title={`${s.label}: ${n} of ${sentimentTotal}`}
+                        />
+                      ) : null;
+                    })}
+                  </div>
+                  <ul className="stacked-legend">
+                    {sentimentOrder.map((s) => (
+                      <li key={s.value}>
+                        <span className={`status-dot ${s.status}`} aria-hidden="true" />
+                        <span>{s.label}: {sentimentCounts[s.value] ?? 0} of {sentimentTotal}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="muted">
+                    Most public posts are complaints. Quick, quiet settlements rarely get posted.
+                  </p>
+                </div>
+
+                <details className="card details-card">
+                  <summary>More detail</summary>
+                  <div className="details-body">
+                    <div className="details-section">
+                      <h3>How people paid</h3>
+                      <Bars counts={countBy(done, "settle_method")} field="settle_method" />
+                    </div>
+                    <div className="details-section">
+                      <h3>Do they trust the balances?</h3>
+                      <Bars counts={countBy(done, "trust_signal")} field="trust_signal" />
+                    </div>
+                    <div className="details-section">
+                      <h3>Did it feel awkward?</h3>
+                      <Bars counts={countBy(done, "awkwardness")} field="awkwardness" />
+                    </div>
+                    <div className="details-section">
+                      <div className="row-between" style={{ marginBottom: 16 }}>
+                        <h3>Compare groups</h3>
+                        <label className="muted" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          Compare by
+                          <select
+                            value={xRow}
+                            onChange={(e) => setXRow(e.target.value as FieldKey)}
+                            style={{ width: "auto", minWidth: 160 }}
+                          >
+                            {FIELDS.filter((f) => f.key !== "stuck_step").map((f) => (
+                              <option key={f.key} value={f.key}>
+                                {f.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Group</th>
+                              {getField("stuck_step").values.map((v) => (
+                                <th key={v.value}>{v.label}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {Object.entries(crosstab(done, xRow, "stuck_step")).map(([r, cols]) => (
+                              <tr key={r}>
+                                <td>{labelFor(xRow, r)}</td>
+                                {getField("stuck_step").values.map((v) => (
+                                  <td key={v.value}>{cols[v.value] ?? 0}</td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <p className="muted small" style={{ marginTop: 16 }}>
+                        With few posts these counts are only a rough guide.
+                      </p>
+                    </div>
+                  </div>
+                </details>
+              </>
+            )}
+          </section>
+        )}
+
+        {tab === "validate" && (
+          <section>
+            <p className="lead" style={{ marginBottom: 16 }}>
+              Label about 20 posts yourself. We show how often the AI agrees with you.
+            </p>
+            <p className="muted" style={{ marginBottom: 16 }}>
+              The AI&apos;s labels are hidden here so you label blind. We compare your labels with the AI&apos;s original labels, not your edits.
+            </p>
+            {done.length === 0 ? (
+              <div className="card">
+                <p className="muted">Add posts and tag them first.</p>
+              </div>
+            ) : (
+              <>
+                <div className="card">
+                  <div className="row-between">
+                    <strong>{goldCount} posts labelled by you</strong>
+                    <button className="btn btn-secondary" onClick={exportEvidence}>
+                      Download Evidence Log data
+                    </button>
+                  </div>
+                  {agree.length === 0 ? (
+                    <p className="muted" style={{ marginTop: 16 }}>Label some posts below to see how often you agree.</p>
+                  ) : (
+                    <div className="scroll" style={{ marginTop: 16 }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Label</th>
+                            <th>Compared</th>
+                            <th>Agreed</th>
+                            <th>Agree</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {agree.map((a) => (
+                            <tr key={a.field}>
+                              <td>{getField(a.field).label}</td>
+                              <td>{a.compared}</td>
+                              <td>{a.matches}</td>
+                              <td><strong>{a.pct.toFixed(0)}%</strong></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {agree.some((a) => a.mismatches.length > 0) && (
+                    <>
+                      <h3 style={{ marginTop: 16, marginBottom: 8 }}>Where you and the AI differed</h3>
+                      <ul>
+                        {agree.flatMap((a) => a.mismatches.map((m) => (
+                          <li key={`${a.field}-${m.id}`}>
+                            <strong>{m.id}</strong> · {getField(a.field).label}: you said <em>{labelFor(a.field, m.gold)}</em>, AI said <em>{labelFor(a.field, m.ai)}</em>
+                          </li>
+                        )))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+
+                <div className="card scroll">
                   <table>
                     <thead>
                       <tr>
-                        <th>{getField(xRow).label}</th>
-                        {getField("stuck_step").values.map((v) => (
-                          <th key={v.value}>{v.label}</th>
+                        <th>Post</th>
+                        {GOLD_FIELDS.map((k) => (
+                          <th key={k}>{getField(k).label}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {Object.entries(crosstab(done, xRow, "stuck_step")).map(([r, cols]) => (
-                        <tr key={r}>
-                          <td>{labelFor(xRow, r)}</td>
-                          {getField("stuck_step").values.map((v) => (
-                            <td key={v.value}>{cols[v.value] ?? 0}</td>
+                      {done.map((t) => (
+                        <tr key={t.id}>
+                          <td style={{ minWidth: 260, maxWidth: 380 }}>
+                            <div className="muted">{t.id}</div>
+                            {t.text}
+                          </td>
+                          {GOLD_FIELDS.map((k) => (
+                            <td key={k} style={{ minWidth: 150 }}>
+                              <select value={t.gold?.[k] ?? ""} onChange={(e) => setGold(t.id, k, e.target.value)}>
+                                <option value="">—</option>
+                                {getField(k).values.map((v) => (
+                                  <option key={v.value} value={v.value}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
                           ))}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-                <p className="muted">With small samples these counts are directional, not statistically solid. Say so when you present them.</p>
-              </div>
-            </>
-          )}
-        </section>
-      )}
-
-      {tab === "validate" && (
-        <section>
-          <p className="lead">
-            Build your golden set: hand-label about 20 posts <em>before</em> trusting the engine. The AI&apos;s labels are hidden here so you label blind. Agreement
-            compares your labels with the AI&apos;s original labels, not your corrections.
-          </p>
-          {done.length === 0 ? (
-            <p className="muted">Tag some posts first.</p>
-          ) : (
-            <>
-              <div className="card">
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <strong>{goldCount} posts hand-labelled</strong>
-                  <button className="btn ghost" onClick={exportEvidence}>
-                    Download Evidence Log data
-                  </button>
-                </div>
-                {agree.length === 0 ? (
-                  <p className="muted">Label some posts below to see agreement.</p>
-                ) : (
-                  <div className="scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Field</th>
-                          <th>Compared</th>
-                          <th>Agreed</th>
-                          <th>Agreement</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {agree.map((a) => (
-                          <tr key={a.field}>
-                            <td>{getField(a.field).label}</td>
-                            <td>{a.compared}</td>
-                            <td>{a.matches}</td>
-                            <td>
-                              <strong>{a.pct.toFixed(0)}%</strong>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                {agree.some((a) => a.mismatches.length > 0) && (
-                  <>
-                    <h3>Where the engine failed</h3>
-                    <ul>
-                      {agree.flatMap((a) => a.mismatches.map((m) => (
-                        <li key={`${a.field}-${m.id}`}>
-                          <strong>{m.id}</strong> · {getField(a.field).label}: you said <em>{labelFor(a.field, m.gold)}</em>, AI said <em>{labelFor(a.field, m.ai)}</em>
-                        </li>
-                      )))}
-                    </ul>
-                  </>
-                )}
-              </div>
-
-              <div className="scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Post</th>
-                      {GOLD_FIELDS.map((k) => (
-                        <th key={k}>{getField(k).label}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {done.map((t) => (
-                      <tr key={t.id}>
-                        <td style={{ minWidth: 260, maxWidth: 380 }}>
-                          <div className="muted">{t.id}</div>
-                          {t.text}
-                        </td>
-                        {GOLD_FIELDS.map((k) => (
-                          <td key={k} style={{ minWidth: 150 }}>
-                            <select value={t.gold?.[k] ?? ""} onChange={(e) => setGold(t.id, k, e.target.value)}>
-                              <option value="">—</option>
-                              {getField(k).values.map((v) => (
-                                <option key={v.value} value={v.value}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </section>
-      )}
-    </main>
+              </>
+            )}
+          </section>
+        )}
+      </main>
+      <footer className="app-footer">Student case study. Not affiliated with or endorsed by Google.</footer>
+    </>
   );
 }
