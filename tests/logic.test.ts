@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseCSV, toCSV } from "../lib/csv.ts";
 import { cleanResult, extractJsonArray } from "../lib/validate.ts";
-import { agreement, rankOpportunities, countBy, effective } from "../lib/analyze.ts";
+import { agreement, rankOpportunities, countBy, effective, needsALook } from "../lib/analyze.ts";
 import type { Tagged } from "../lib/analyze.ts";
 
 const baseTags = {
@@ -71,4 +71,12 @@ test("rankOpportunities excludes smooth and unclear, weights by influence", () =
   assert.equal(ranked.length, 2);
   assert.equal(ranked[0].step, "unseen");
   assert.ok(ranked.every((r) => r.step !== "settled_smoothly" && r.step !== "unclear"));
+});
+
+test("needsALook flags low confidence, fixed fields, unclear stuck step and user edits", () => {
+  assert.equal(needsALook(mk("clean")), false);
+  assert.equal(needsALook(mk("low", {}, { confidence: "low" })), true);
+  assert.equal(needsALook(mk("fixed", {}, { fixed: ["stuck_step"] })), true);
+  assert.equal(needsALook(mk("unclear", { stuck_step: "unclear" })), true);
+  assert.equal(needsALook(mk("edited", {}, { overrides: { group_type: "couple" } })), true);
 });

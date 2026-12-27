@@ -336,6 +336,18 @@ summary:focus-visible {
   margin: var(--space-3) 0 var(--space-2);
 }
 
+.share-screen {
+  padding: var(--space-4) 0;
+}
+
+.share-screen .hero-title {
+  font-size: clamp(2rem, 4vw, 2.75rem);
+}
+
+.share-links {
+  margin-top: var(--space-3);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

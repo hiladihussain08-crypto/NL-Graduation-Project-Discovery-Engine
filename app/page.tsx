@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FIELDS, FIELD_KEYS, FieldKey, getField, labelFor } from "@/lib/codebook";
-import { Item, Tagged, agreement, countBy, crosstab, effective, rankOpportunities } from "@/lib/analyze";
+import { Item, Tagged, agreement, countBy, crosstab, effective, needsALook, rankOpportunities } from "@/lib/analyze";
 import { parseCSV, toCSV } from "@/lib/csv";
+import { buildDashboardHtml, DashboardPost } from "@/lib/dashboardHtml";
 import { SAMPLE_POSTS } from "@/lib/sample";
 
 const BATCH = 8;
@@ -18,11 +19,11 @@ const DEFAULT_INFLUENCE: Record<string, number> = {
   payment_friction: 1,
 };
 type Theme = "dark" | "light";
-type Screen = "home" | "findings" | "review" | "validate";
+type Screen = "home" | "findings" | "review" | "validate" | "share";
 type AddMode = "paste" | "csv";
 
-function download(name: string, content: string) {
-  const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
+function download(name: string, content: string, type = "text/csv;charset=utf-8") {
+  const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -104,6 +105,7 @@ export default function Home() {
   const [error, setError] = useState("");
   const [influence, setInfluence] = useState<Record<string, number>>(DEFAULT_INFLUENCE);
   const [xRow, setXRow] = useState<FieldKey>("group_type");
+  const [showAllReview, setShowAllReview] = useState(false);
   const [theme, setTheme] = useState<Theme>("dark");
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -286,9 +288,9 @@ export default function Home() {
         for (const b of batch) {
           const r = (data.results as any[]).find((x) => x.id === b.id);
           if (!r || r.error) {
-            results.push({ ...b, tags: {} as Tagged["tags"], reason: "", quote: "", confidence: "low", error: r?.error ?? "No result" });
+            results.push({ ...b, tags: {} as Tagged["tags"], reason: "", quote: "", confidence: "low", fixed: [], error: r?.error ?? "No result" });
           } else {
-            results.push({ ...b, tags: r.tags, reason: r.reason, quote: r.quote, confidence: r.confidence });
+            results.push({ ...b, tags: r.tags, reason: r.reason, quote: r.quote, confidence: r.confidence, fixed: r.fixed ?? [] });
           }
         }
         setTagged([...results]);
@@ -329,6 +331,8 @@ export default function Home() {
   const goldCount = done.filter((t) => t.gold && Object.keys(t.gold).length).length;
   const corrected = done.filter((t) => t.overrides && Object.keys(t.overrides).length);
   const lowConf = done.filter((t) => t.confidence === "low").length;
+  const needsReview = useMemo(() => tagged.filter(needsALook), [tagged]);
+  const reviewItems = showAllReview || needsReview.length === 0 ? tagged : needsReview;
   const stuckTotal = opps.reduce((sum, o) => sum + o.count, 0);
   const top = opps[0];
   const sentimentCounts = countBy(done, "sentiment_type");
@@ -345,6 +349,34 @@ export default function Home() {
       .filter((t) => !t.error)
       .map((t) => [t.id, t.source, t.text, ...FIELD_KEYS.map((k) => t.tags[k]), ...FIELD_KEYS.map((k) => effective(t)[k]), t.reason, t.quote, t.confidence, t.correctionNote ?? ""]);
     download("tagged-results.csv", toCSV([head, ...rows]));
+  }
+
+  function exportDashboard() {
+    const posts: DashboardPost[] = done.map((t) => {
+      const f = effective(t);
+      return {
+        id: t.id,
+        group_type: f.group_type,
+        sentiment_type: f.sentiment_type,
+        stuck_step: f.stuck_step,
+        settle_method: f.settle_method,
+        trust_signal: f.trust_signal,
+        awkwardness: f.awkwardness,
+        amount_band: f.amount_band,
+        group_size: f.group_size,
+        quote: t.quote,
+        reason: t.reason,
+        confidence: t.confidence,
+      };
+    });
+    const date = new Date().toISOString().slice(0, 10);
+    const html = buildDashboardHtml({
+      posts,
+      influence,
+      hasDemoPosts: done.some((t) => /demo|synthetic/i.test(t.source)),
+      date,
+    });
+    download(`discovery-dashboard-${date}.html`, html, "text/html;charset=utf-8");
   }
 
   function exportEvidence() {
@@ -452,7 +484,14 @@ export default function Home() {
               <button type="button" className="btn" onClick={() => setScreen("validate")}>
                 Check the AI
               </button>
-              <button type="button" className="btn btn-secondary" onClick={() => setScreen("review")}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setShowAllReview(false);
+                  setScreen("review");
+                }}
+              >
                 Review labels
               </button>
               <TextLink onClick={startOver} className="small">Start over</TextLink>
@@ -615,14 +654,21 @@ export default function Home() {
 
             <p className="findings-export">
               <TextLink onClick={exportResults}>Download results (CSV)</TextLink>
+              {" · "}
+              <TextLink onClick={() => setScreen("share")}>Share with stakeholders</TextLink>
             </p>
           </section>
         )}
 
         {screen === "review" && (
           <section>
-            <div className="back-link">
-              <TextLink onClick={() => setScreen("findings")}>Back to findings</TextLink>
+            <div className="screen-actions">
+              <button type="button" className="btn" onClick={() => setScreen("share")}>
+                Share dashboard
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setScreen("findings")}>
+                Back to findings
+              </button>
             </div>
             <p className="lead" style={{ marginBottom: 16 }}>
               Check the labels the AI gave each post. Changed one? Say why.
@@ -633,8 +679,22 @@ export default function Home() {
               </div>
             ) : (
               <>
-                <p className="muted" style={{ marginBottom: 16 }}>
-                  {done.length} tagged · {lowConf} need a closer look · {corrected.length} changed by you · {failed.length} failed
+                <div className="row-between" style={{ marginBottom: 8 }}>
+                  <p className="muted">
+                    {needsReview.length === 0
+                      ? "Nothing needs a look. Spot-check a few posts below."
+                      : showAllReview
+                        ? `Showing ${tagged.length} of ${tagged.length} posts.`
+                        : `Showing ${needsReview.length} of ${tagged.length} posts that need a look.`}
+                  </p>
+                  {needsReview.length > 0 && (
+                    <TextLink onClick={() => setShowAllReview((v) => !v)} className="small">
+                      {showAllReview ? "Show only posts that need a look" : "Show all posts"}
+                    </TextLink>
+                  )}
+                </div>
+                <p className="muted small" style={{ marginBottom: 16 }}>
+                  {done.length} tagged · {lowConf} low confidence · {corrected.length} changed by you · {failed.length} failed
                 </p>
                 <div className="card scroll">
                   <table>
@@ -646,7 +706,7 @@ export default function Home() {
                       </tr>
                     </thead>
                     <tbody>
-                      {tagged.map((t) => (
+                      {reviewItems.map((t) => (
                         <tr key={t.id}>
                           <td style={{ minWidth: 260, maxWidth: 360 }}>
                             <div className="muted">
@@ -702,8 +762,13 @@ export default function Home() {
 
         {screen === "validate" && (
           <section>
-            <div className="back-link">
-              <TextLink onClick={() => setScreen("findings")}>Back to findings</TextLink>
+            <div className="screen-actions">
+              <button type="button" className="btn" onClick={() => setScreen("share")}>
+                Share dashboard
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setScreen("findings")}>
+                Back to findings
+              </button>
             </div>
             <p className="lead" style={{ marginBottom: 16 }}>
               Label about 20 posts yourself. We show how often the AI agrees with you.
@@ -798,6 +863,28 @@ export default function Home() {
                 </div>
               </>
             )}
+          </section>
+        )}
+
+        {screen === "share" && (
+          <section className="findings share-screen">
+            <h1 className="hero-title">Share what you found</h1>
+            <p className="hero-subtext">
+              One file anyone can open. No login, no internet needed.
+            </p>
+            <div className="screen-actions">
+              <button type="button" className="btn" onClick={exportDashboard}>
+                Download dashboard
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={exportResults}>
+                Download data (CSV)
+              </button>
+            </div>
+            <p className="share-links">
+              <TextLink onClick={() => setScreen("findings")}>Back to findings</TextLink>
+              {" · "}
+              <TextLink onClick={startOver}>Start over</TextLink>
+            </p>
           </section>
         )}
       </main>

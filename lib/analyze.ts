@@ -17,11 +17,22 @@ export type Tagged = Item & {
   reason: string;
   quote: string;
   confidence: "low" | "medium" | "high";
+  fixed?: FieldKey[]; // fields where the model returned a value outside the codebook
   error?: string;
 };
 
 export function effective(t: Tagged): Tags {
   return { ...t.tags, ...(t.overrides ?? {}) };
+}
+
+// Items worth a human glance before trusting the findings.
+export function needsALook(t: Tagged): boolean {
+  return (
+    t.confidence === "low" ||
+    (t.fixed?.length ?? 0) > 0 ||
+    effective(t).stuck_step === "unclear" ||
+    Object.keys(t.overrides ?? {}).length > 0
+  );
 }
 
 export function countBy(items: Tagged[], key: FieldKey): Record<string, number> {
