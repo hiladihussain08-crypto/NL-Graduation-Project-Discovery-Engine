@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FIELDS, FIELD_KEYS, FieldKey, getField, labelFor } from "@/lib/codebook";
 import { Item, Tagged, agreement, countBy, crosstab, effective, rankOpportunities } from "@/lib/analyze";
 import { parseCSV, toCSV } from "@/lib/csv";
@@ -17,8 +17,9 @@ const DEFAULT_INFLUENCE: Record<string, number> = {
   intent_delay: 1,
   payment_friction: 1,
 };
-type ThemeChoice = "auto" | "light" | "dark";
-type Tab = "input" | "results" | "dashboard" | "validate";
+type Theme = "dark" | "light";
+type Screen = "home" | "findings" | "review" | "validate";
+type AddMode = "paste" | "csv";
 
 function download(name: string, content: string) {
   const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
@@ -28,6 +29,21 @@ function download(name: string, content: string) {
   a.download = name;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function TextLink({ onClick, children, className = "" }: { onClick: () => void; children: React.ReactNode; className?: string }) {
+  return (
+    <a
+      href="#"
+      className={`text-link ${className}`.trim()}
+      onClick={(e) => {
+        e.preventDefault();
+        onClick();
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 function Bars({ counts, field }: { counts: Record<string, number>; field: FieldKey }) {
@@ -76,7 +92,10 @@ function SegmentedHelp({ step, value, onChange }: { step: string; value: number;
 }
 
 export default function Home() {
-  const [tab, setTab] = useState<Tab>("input");
+  const [screen, setScreen] = useState<Screen>("home");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [addMode, setAddMode] = useState<AddMode>("paste");
+  const [csvFile, setCsvFile] = useState<File | null>(null);
   const [raw, setRaw] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [tagged, setTagged] = useState<Tagged[]>([]);
@@ -85,32 +104,98 @@ export default function Home() {
   const [error, setError] = useState("");
   const [influence, setInfluence] = useState<Record<string, number>>(DEFAULT_INFLUENCE);
   const [xRow, setXRow] = useState<FieldKey>("group_type");
-  const [theme, setTheme] = useState<ThemeChoice>("auto");
+  const [theme, setTheme] = useState<Theme>("dark");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     let saved: string | null = null;
     try {
       saved = localStorage.getItem("theme");
     } catch {
-      // Storage may be unavailable; keep the system setting.
+      // Storage may be unavailable; keep the dark default.
     }
-    const choice: ThemeChoice = saved === "light" || saved === "dark" || saved === "auto" ? saved : "auto";
+    const choice: Theme = saved === "light" ? "light" : "dark";
     setTheme(choice);
-    document.documentElement.dataset.theme = choice;
+    if (choice === "light") document.documentElement.dataset.theme = "light";
+    else delete document.documentElement.dataset.theme;
   }, []);
 
-  function chooseTheme(choice: ThemeChoice) {
-    setTheme(choice);
-    document.documentElement.dataset.theme = choice;
+  function toggleTheme() {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    if (next === "light") document.documentElement.dataset.theme = "light";
+    else delete document.documentElement.dataset.theme;
     try {
-      localStorage.setItem("theme", choice);
+      localStorage.setItem("theme", next);
     } catch {
       // Ignore storage errors and still apply the choice for this visit.
     }
   }
 
+  // Focus trap, Escape to close, and focus restore for the Add posts dialog.
+  useEffect(() => {
+    if (!modalOpen) return;
+    const previous = openerRef.current ?? (document.activeElement as HTMLElement | null);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function focusable(): HTMLElement[] {
+      const dialog = dialogRef.current;
+      if (!dialog) return [];
+      return Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.getClientRects().length > 0);
+    }
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setModalOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const els = focusable();
+      if (els.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = els[0];
+      const last = els[els.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialogRef.current?.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !dialogRef.current?.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previous?.focus?.();
+    };
+  }, [modalOpen]);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const target = dialogRef.current?.querySelector<HTMLElement>("[data-autofocus]");
+    target?.focus();
+  }, [modalOpen, addMode]);
+
   const done = useMemo(() => tagged.filter((t) => !t.error), [tagged]);
   const failed = useMemo(() => tagged.filter((t) => t.error), [tagged]);
+
+  function openModal(opener?: HTMLElement | null) {
+    openerRef.current = opener ?? (document.activeElement as HTMLElement | null);
+    setError("");
+    setModalOpen(true);
+  }
 
   function loadText() {
     const lines = raw
@@ -156,6 +241,26 @@ export default function Home() {
     if (rows.length - 1 > MAX_ITEMS) setError(`Only the first ${MAX_ITEMS} rows were loaded.`);
   }
 
+  async function handleAdd() {
+    if (addMode === "paste") {
+      loadText();
+    } else if (csvFile) {
+      await loadCSV(csvFile);
+    }
+    setModalOpen(false);
+  }
+
+  function startOver() {
+    setItems([]);
+    setTagged([]);
+    setRaw("");
+    setCsvFile(null);
+    setError("");
+    setProgress("");
+    setModalOpen(false);
+    setScreen("home");
+  }
+
   async function runTagging() {
     setBusy(true);
     setError("");
@@ -188,7 +293,7 @@ export default function Home() {
         }
         setTagged([...results]);
       }
-      setTab("results");
+      setScreen("findings");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
       setTagged([...results]);
@@ -215,8 +320,6 @@ export default function Home() {
   }
 
   function setGold(id: string, key: FieldKey, value: string) {
-    const upd = (arr: { id: string; gold?: Partial<Record<FieldKey, string>> }[]) => arr;
-    void upd;
     setItems((prev) => prev.map((t) => (t.id === id ? { ...t, gold: { ...(t.gold ?? {}), [key]: value || undefined } } : t)));
     setTagged((prev) => prev.map((t) => (t.id === id ? { ...t, gold: { ...(t.gold ?? {}), [key]: value || undefined } } : t)));
   }
@@ -259,49 +362,36 @@ export default function Home() {
     download("evidence-log-data.csv", toCSV(rows));
   }
 
-  const TABS: [Tab, string][] = [
-    ["input", "1 Add posts"],
-    ["results", "2 Review labels"],
-    ["dashboard", "3 What we found"],
-    ["validate", "4 Check the AI"],
-  ];
-
   return (
-    <>
+    <div className={`page-shell${screen === "home" ? " hero-shell" : ""}`}>
       <main>
         <header className="app-header">
-          <div>
-            <h1>Shared-Expense Discovery Engine</h1>
-            <p className="lead">
-              Add public posts about splitting money in India. The AI labels each post so you can see what gets in the way of settling.
-            </p>
-          </div>
-          <fieldset className="theme-switch">
-            <legend>Theme</legend>
-            <div className="theme-options">
-              {(["auto", "light", "dark"] as ThemeChoice[]).map((choice) => (
-                <label className="theme-option" key={choice}>
-                  <input
-                    type="radio"
-                    name="theme"
-                    value={choice}
-                    checked={theme === choice}
-                    onChange={() => chooseTheme(choice)}
-                  />
-                  <span>{choice === "auto" ? "Auto" : choice === "light" ? "Light" : "Dark"}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <div className="brand">Shared-Expense Discovery Engine</div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={theme === "dark"}
+            aria-label="Dark mode"
+            className="theme-switch"
+            onClick={toggleTheme}
+          >
+            <span className="theme-switch-label">Dark mode</span>
+            <span className="theme-switch-track" aria-hidden="true">
+              <span className="theme-switch-thumb">
+                {theme === "dark" ? (
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
+                    <path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" fill="currentColor" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="4" fill="currentColor" />
+                    <path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  </svg>
+                )}
+              </span>
+            </span>
+          </button>
         </header>
-
-        <div className="tabs" role="tablist">
-          {TABS.map(([k, label]) => (
-            <button key={k} role="tab" aria-selected={tab === k} className="tab" onClick={() => setTab(k)}>
-              {label}
-            </button>
-          ))}
-        </div>
 
         {error && (
           <div className="notice notice-error" role="alert">
@@ -310,66 +400,230 @@ export default function Home() {
           </div>
         )}
 
-        {tab === "input" && (
-          <section className="stack">
-            <div className="card">
-              <h2>Try it with demo posts</h2>
-              <p className="muted" style={{ marginBottom: 16 }}>
-                Loads 12 made-up posts so you can try the tool. Do not count them as real evidence.
+        {screen === "home" && (
+          <section className="hero">
+            <div className="hero-copy">
+              <h1 className="hero-title">
+                Friends split. Money stays owed. Here&apos;s what they&apos;re saying.
+              </h1>
+              <p className="hero-subtext">
+                Add public posts about splitting money in India. See why balances stay open.
               </p>
-              <button className="btn btn-secondary" onClick={loadSample}>
-                Load demo posts
-              </button>
+              <div className="hero-actions">
+                {items.length === 0 ? (
+                  <>
+                    <button type="button" className="btn" onClick={(e) => openModal(e.currentTarget)}>
+                      Add posts
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={loadSample}>
+                      Try sample posts
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="btn" onClick={runTagging} disabled={busy}>
+                      {busy ? progress || "Working…" : `Analyze ${items.length} posts`}
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={(e) => openModal(e.currentTarget)} disabled={busy}>
+                      Change posts
+                    </button>
+                  </>
+                )}
+              </div>
+              <p className="hero-caption muted">
+                {items.length === 0
+                  ? "12 made-up posts, no file needed. Public text only: no names, phone numbers, UPI IDs or payment details."
+                  : `${items.length} posts ready.`}
+              </p>
             </div>
 
-            <div className="card">
-              <h2>Paste posts</h2>
-              <p className="muted" style={{ marginBottom: 16 }}>
-                Put a blank line between posts. Use public text only: no names, phone numbers, UPI IDs or payment details.
-              </p>
-              <textarea value={raw} onChange={(e) => setRaw(e.target.value)} placeholder={"First post…\n\nSecond post…"} />
-              <div className="row" style={{ marginTop: 16 }}>
-                <button className="btn btn-secondary" onClick={loadText} disabled={!raw.trim()}>
-                  Load pasted posts
-                </button>
-              </div>
-            </div>
-
-            <div className="card">
-              <h2>Upload a CSV file</h2>
-              <p className="muted" style={{ marginBottom: 16 }}>
-                Needs a <code>text</code> column. Optional: <code>id</code>, <code>source</code>, and your own labels in <code>gold_stuck_step</code>,
-                {" "}<code>gold_group_type</code>, etc.
-              </p>
-              <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && loadCSV(e.target.files[0])} />
-            </div>
-
-            <div className="card">
-              <div className="row-between">
-                <div>
-                  <strong>{items.length}</strong> posts loaded <span className="muted">(max {MAX_ITEMS})</span>
-                </div>
-                <button className="btn" onClick={runTagging} disabled={busy || items.length === 0}>
-                  {busy ? progress || "Working…" : "Tag with AI"}
-                </button>
-              </div>
-              {items.length > 0 && !busy && (
-                <p className="muted" style={{ marginTop: 16 }}>
-                  Ready to label. Check every label before you use the results.
-                </p>
-              )}
-              <div className="notice" style={{ marginTop: 16 }}>
-                <span className="status-dot warning" aria-hidden="true" />
-                <span>
-                  Public posts are mostly from people who are annoyed. Fast, quiet settlements rarely get posted, so this view misses them.
-                </span>
-              </div>
-            </div>
+            <aside className="card proof-card" aria-label="Example from demo posts, not real data">
+              <p className="proof-label muted small">Example from demo posts, not real data</p>
+              <h2>Where to focus first</h2>
+              <p className="proof-reason">Paid but not marked settled</p>
+              <p className="proof-detail">2 of 9 stuck posts. The app can help.</p>
+            </aside>
           </section>
         )}
 
-        {tab === "results" && (
+        {screen === "findings" && (
+          <section className="findings">
+            <div className="screen-actions">
+              <button type="button" className="btn" onClick={() => setScreen("validate")}>
+                Check the AI
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setScreen("review")}>
+                Review labels
+              </button>
+              <TextLink onClick={startOver} className="small">Start over</TextLink>
+            </div>
+
+            <div className="row" style={{ marginBottom: 16 }}>
+              <span className="chip">Based on {done.length} posts</span>
+            </div>
+
+            {done.length < 30 && (
+              <div className="notice" role="status">
+                <span className="status-dot warning" aria-hidden="true" />
+                <span>Early read. Add more posts (aim for 100) before drawing conclusions.</span>
+              </div>
+            )}
+
+            <div className="card">
+              <h2>Where to focus first</h2>
+              {top ? (
+                <>
+                  <p className="answer-reason">{labelFor("stuck_step", top.step)}</p>
+                  <p className="answer-line">
+                    Happens in {top.count} of {stuckTotal} stuck posts,{" "}
+                    {(influence[top.step] ?? 3) === 1 ? "but the app can do little about it." : "and the app can help."}
+                  </p>
+                </>
+              ) : (
+                <p className="muted" style={{ marginTop: 16 }}>No stuck posts yet.</p>
+              )}
+            </div>
+
+            <div className="card">
+              <h2>Why expenses stay unpaid</h2>
+              <p className="muted" style={{ marginTop: 8 }}>
+                {"Could Google Pay's app help with this? Reminders, rewards and payment changes are not allowed."}
+              </p>
+              <p className="muted small" style={{ marginTop: 8 }}>
+                Starting guesses. Change them to match your view.
+              </p>
+              <p className="muted small" style={{ marginTop: 8 }}>
+                Ordered by how often it happens and whether the app can help.
+              </p>
+              <ol className="reason-list">
+                {opps.map((o, i) => {
+                  const definition = getField("stuck_step").values.find((v) => v.value === o.step)?.definition ?? "";
+                  const help = influence[o.step] ?? 3;
+                  return (
+                    <li className="reason-row" key={o.step}>
+                      <div className="reason-head">
+                        <h3>{labelFor("stuck_step", o.step)}</h3>
+                        {i === 0 && <span className="chip chip-focus">Focus first</span>}
+                      </div>
+                      <p className="reason-def">{definition}</p>
+                      <div className="bar-row count-bar">
+                        <div className="bar-track" role="presentation">
+                          <div className="bar-fill" style={{ width: `${(o.count / (stuckTotal || 1)) * 100}%` }} />
+                        </div>
+                        <span className="bar-count">{o.count} of {stuckTotal}</span>
+                      </div>
+                      <SegmentedHelp
+                        step={o.step}
+                        value={help}
+                        onChange={(v) => setInfluence({ ...influence, [o.step]: v })}
+                      />
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+
+            <div className="card">
+              <h2>What people posted</h2>
+              <div className="stacked-bar" role="presentation">
+                {sentimentOrder.map((s) => {
+                  const n = sentimentCounts[s.value] ?? 0;
+                  return (
+                    <div
+                      key={s.value}
+                      className={`stacked-segment ${s.status}`}
+                      style={{ width: `${(n / (sentimentTotal || 1)) * 100}%` }}
+                      title={`${s.label}: ${n} of ${sentimentTotal}`}
+                    />
+                  );
+                })}
+              </div>
+              <ul className="stacked-legend">
+                {sentimentOrder.map((s) => (
+                  <li key={s.value}>
+                    <span className={`status-dot ${s.status}`} aria-hidden="true" />
+                    <span>{s.label}: {sentimentCounts[s.value] ?? 0} of {sentimentTotal}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="muted">
+                Most public posts are complaints. Quick, quiet settlements rarely get posted.
+              </p>
+            </div>
+
+            <details className="card details-card">
+              <summary>More detail</summary>
+              <div className="details-body">
+                <div className="details-section">
+                  <h3>How people paid</h3>
+                  <Bars counts={countBy(done, "settle_method")} field="settle_method" />
+                </div>
+                <div className="details-section">
+                  <h3>Do they trust the balances?</h3>
+                  <Bars counts={countBy(done, "trust_signal")} field="trust_signal" />
+                </div>
+                <div className="details-section">
+                  <h3>Did it feel awkward?</h3>
+                  <Bars counts={countBy(done, "awkwardness")} field="awkwardness" />
+                </div>
+                <div className="details-section">
+                  <div className="row-between" style={{ marginBottom: 16 }}>
+                    <h3>Compare groups</h3>
+                    <label className="muted" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      Compare by
+                      <select
+                        value={xRow}
+                        onChange={(e) => setXRow(e.target.value as FieldKey)}
+                        style={{ width: "auto", minWidth: 160 }}
+                      >
+                        {FIELDS.filter((f) => f.key !== "stuck_step").map((f) => (
+                          <option key={f.key} value={f.key}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Group</th>
+                          {getField("stuck_step").values.map((v) => (
+                            <th key={v.value}>{v.label}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(crosstab(done, xRow, "stuck_step")).map(([r, cols]) => (
+                          <tr key={r}>
+                            <td>{labelFor(xRow, r)}</td>
+                            {getField("stuck_step").values.map((v) => (
+                              <td key={v.value}>{cols[v.value] ?? 0}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="muted small" style={{ marginTop: 16 }}>
+                    With few posts these counts are only a rough guide.
+                  </p>
+                </div>
+              </div>
+            </details>
+
+            <p className="findings-export">
+              <TextLink onClick={exportResults}>Download results (CSV)</TextLink>
+            </p>
+          </section>
+        )}
+
+        {screen === "review" && (
           <section>
+            <div className="back-link">
+              <TextLink onClick={() => setScreen("findings")}>Back to findings</TextLink>
+            </div>
             <p className="lead" style={{ marginBottom: 16 }}>
               Check the labels the AI gave each post. Changed one? Say why.
             </p>
@@ -379,16 +633,9 @@ export default function Home() {
               </div>
             ) : (
               <>
-                <div className="card">
-                  <div className="row-between">
-                    <button className="btn btn-secondary" onClick={exportResults}>
-                      Download tagged CSV
-                    </button>
-                    <span className="muted">
-                      {done.length} tagged · {lowConf} need a closer look · {corrected.length} changed by you · {failed.length} failed
-                    </span>
-                  </div>
-                </div>
+                <p className="muted" style={{ marginBottom: 16 }}>
+                  {done.length} tagged · {lowConf} need a closer look · {corrected.length} changed by you · {failed.length} failed
+                </p>
                 <div className="card scroll">
                   <table>
                     <thead>
@@ -453,178 +700,11 @@ export default function Home() {
           </section>
         )}
 
-        {tab === "dashboard" && (
-          <section className="findings">
-            {done.length === 0 ? (
-              <div className="card">
-                <p className="muted">Add posts and tag them first.</p>
-                <button className="btn btn-secondary" style={{ marginTop: 16 }} onClick={() => setTab("input")}>
-                  Go to Add posts
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="row" style={{ marginBottom: 16 }}>
-                  <span className="chip">Based on {done.length} posts</span>
-                </div>
-
-                {done.length < 30 && (
-                  <div className="notice" role="status">
-                    <span className="status-dot warning" aria-hidden="true" />
-                    <span>Early read. Add more posts (aim for 100) before drawing conclusions.</span>
-                  </div>
-                )}
-
-                <div className="card">
-                  <h2>Where to focus first</h2>
-                  {top ? (
-                    <>
-                      <p className="answer-reason">{labelFor("stuck_step", top.step)}</p>
-                      <p className="answer-line">
-                        Happens in {top.count} of {stuckTotal} stuck posts,{" "}
-                        {(influence[top.step] ?? 3) === 1 ? "but the app can do little about it." : "and the app can help."}
-                      </p>
-                    </>
-                  ) : (
-                    <p className="muted" style={{ marginTop: 16 }}>No stuck posts yet.</p>
-                  )}
-                </div>
-
-                <div className="card">
-                  <h2>Why expenses stay unpaid</h2>
-                  <p className="muted" style={{ marginTop: 8 }}>
-                    {"Could Google Pay's app help with this? Reminders, rewards and payment changes are not allowed."}
-                  </p>
-                  <p className="muted small" style={{ marginTop: 8 }}>
-                    Starting guesses. Change them to match your view.
-                  </p>
-                  <p className="muted small" style={{ marginTop: 8 }}>
-                    Ordered by how often it happens and whether the app can help.
-                  </p>
-                  <ol className="reason-list">
-                    {opps.map((o, i) => {
-                      const definition = getField("stuck_step").values.find((v) => v.value === o.step)?.definition ?? "";
-                      const help = influence[o.step] ?? 3;
-                      return (
-                        <li className="reason-row" key={o.step}>
-                          <div className="reason-head">
-                            <h3>{labelFor("stuck_step", o.step)}</h3>
-                            {i === 0 && <span className="chip chip-focus">Focus first</span>}
-                          </div>
-                          <p className="reason-def">{definition}</p>
-                          <div className="bar-row count-bar">
-                            <div className="bar-track" role="presentation">
-                              <div className="bar-fill" style={{ width: `${(o.count / (stuckTotal || 1)) * 100}%` }} />
-                            </div>
-                            <span className="bar-count">{o.count} of {stuckTotal}</span>
-                          </div>
-                          <SegmentedHelp
-                            step={o.step}
-                            value={help}
-                            onChange={(v) => setInfluence({ ...influence, [o.step]: v })}
-                          />
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </div>
-
-                <div className="card">
-                  <h2>What people posted</h2>
-                  <div className="stacked-bar" role="presentation">
-                    {sentimentOrder.map((s) => {
-                      const n = sentimentCounts[s.value] ?? 0;
-                      return n > 0 ? (
-                        <div
-                          key={s.value}
-                          className={`stacked-segment ${s.status}`}
-                          style={{ width: `${(n / (sentimentTotal || 1)) * 100}%` }}
-                          title={`${s.label}: ${n} of ${sentimentTotal}`}
-                        />
-                      ) : null;
-                    })}
-                  </div>
-                  <ul className="stacked-legend">
-                    {sentimentOrder.map((s) => (
-                      <li key={s.value}>
-                        <span className={`status-dot ${s.status}`} aria-hidden="true" />
-                        <span>{s.label}: {sentimentCounts[s.value] ?? 0} of {sentimentTotal}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="muted">
-                    Most public posts are complaints. Quick, quiet settlements rarely get posted.
-                  </p>
-                </div>
-
-                <details className="card details-card">
-                  <summary>More detail</summary>
-                  <div className="details-body">
-                    <div className="details-section">
-                      <h3>How people paid</h3>
-                      <Bars counts={countBy(done, "settle_method")} field="settle_method" />
-                    </div>
-                    <div className="details-section">
-                      <h3>Do they trust the balances?</h3>
-                      <Bars counts={countBy(done, "trust_signal")} field="trust_signal" />
-                    </div>
-                    <div className="details-section">
-                      <h3>Did it feel awkward?</h3>
-                      <Bars counts={countBy(done, "awkwardness")} field="awkwardness" />
-                    </div>
-                    <div className="details-section">
-                      <div className="row-between" style={{ marginBottom: 16 }}>
-                        <h3>Compare groups</h3>
-                        <label className="muted" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          Compare by
-                          <select
-                            value={xRow}
-                            onChange={(e) => setXRow(e.target.value as FieldKey)}
-                            style={{ width: "auto", minWidth: 160 }}
-                          >
-                            {FIELDS.filter((f) => f.key !== "stuck_step").map((f) => (
-                              <option key={f.key} value={f.key}>
-                                {f.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
-                      <div className="scroll">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Group</th>
-                              {getField("stuck_step").values.map((v) => (
-                                <th key={v.value}>{v.label}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {Object.entries(crosstab(done, xRow, "stuck_step")).map(([r, cols]) => (
-                              <tr key={r}>
-                                <td>{labelFor(xRow, r)}</td>
-                                {getField("stuck_step").values.map((v) => (
-                                  <td key={v.value}>{cols[v.value] ?? 0}</td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      <p className="muted small" style={{ marginTop: 16 }}>
-                        With few posts these counts are only a rough guide.
-                      </p>
-                    </div>
-                  </div>
-                </details>
-              </>
-            )}
-          </section>
-        )}
-
-        {tab === "validate" && (
+        {screen === "validate" && (
           <section>
+            <div className="back-link">
+              <TextLink onClick={() => setScreen("findings")}>Back to findings</TextLink>
+            </div>
             <p className="lead" style={{ marginBottom: 16 }}>
               Label about 20 posts yourself. We show how often the AI agrees with you.
             </p>
@@ -640,9 +720,7 @@ export default function Home() {
                 <div className="card">
                   <div className="row-between">
                     <strong>{goldCount} posts labelled by you</strong>
-                    <button className="btn btn-secondary" onClick={exportEvidence}>
-                      Download Evidence Log data
-                    </button>
+                    <TextLink onClick={exportEvidence}>Download Evidence Log data</TextLink>
                   </div>
                   {agree.length === 0 ? (
                     <p className="muted" style={{ marginTop: 16 }}>Label some posts below to see how often you agree.</p>
@@ -723,7 +801,91 @@ export default function Home() {
           </section>
         )}
       </main>
+
+      {modalOpen && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setModalOpen(false);
+          }}
+        >
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="add-posts-title" ref={dialogRef}>
+            <div className="modal-header">
+              <h2 id="add-posts-title">Add posts</h2>
+              <p className="muted small">Up to {MAX_ITEMS} posts at a time. Public text only.</p>
+            </div>
+
+            <fieldset className="segmented modal-switch">
+              <legend className="visually-hidden">Choose how to add posts</legend>
+              <div className="segmented-options">
+                <label className="segment">
+                  <input
+                    type="radio"
+                    name="add-mode"
+                    value="paste"
+                    checked={addMode === "paste"}
+                    onChange={() => setAddMode("paste")}
+                  />
+                  <span>Paste text</span>
+                </label>
+                <label className="segment">
+                  <input
+                    type="radio"
+                    name="add-mode"
+                    value="csv"
+                    checked={addMode === "csv"}
+                    onChange={() => setAddMode("csv")}
+                  />
+                  <span>Upload CSV</span>
+                </label>
+              </div>
+            </fieldset>
+
+            {addMode === "paste" ? (
+              <div className="modal-body">
+                <textarea
+                  data-autofocus
+                  value={raw}
+                  onChange={(e) => setRaw(e.target.value)}
+                  placeholder={"First post…\n\nSecond post…"}
+                />
+                <p className="muted small">Separate posts with a blank line.</p>
+              </div>
+            ) : (
+              <div className="modal-body">
+                <input
+                  data-autofocus
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)}
+                />
+                <p className="muted small">Needs a text column. Optional: id, source.</p>
+                <details className="tips-disclosure">
+                  <summary>CSV tips</summary>
+                  <p className="muted small">
+                    Add your own labels in <code>gold_stuck_step</code>, <code>gold_group_type</code> and other{" "}
+                    <code>gold_&lt;field&gt;</code> columns so you can check how often the AI agrees with you.
+                  </p>
+                </details>
+              </div>
+            )}
+
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn"
+                onClick={handleAdd}
+                disabled={addMode === "paste" ? !raw.trim() : !csvFile}
+              >
+                Add
+              </button>
+              <TextLink onClick={() => setModalOpen(false)}>Cancel</TextLink>
+            </div>
+          </div>
+        </div>
+      )}
+
       <footer className="app-footer">Student case study. Not affiliated with or endorsed by Google.</footer>
-    </>
+    </div>
   );
 }

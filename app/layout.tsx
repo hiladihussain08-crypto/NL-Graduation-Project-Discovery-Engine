@@ -22,7 +22,7 @@ export const metadata: Metadata = {
   description: "Add public posts about splitting expenses in India and see what gets in the way of settling.",
 };
 
-const themeScript = `try{var t=localStorage.getItem("theme");if(t==="light"||t==="dark"||t==="auto"){document.documentElement.dataset.theme=t;}}catch(e){}`;
+const themeScript = `try{if(localStorage.getItem("theme")==="light"){document.documentElement.dataset.theme="light";}}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
