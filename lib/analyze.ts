@@ -3,6 +3,11 @@ import type { FieldKey } from "./codebook.ts";
 
 export type Tags = Record<FieldKey, string>;
 
+export type Notes = {
+  what_was_said: string;
+  unmet_need: string;
+};
+
 export type Item = {
   id: string;
   source: string;
@@ -14,6 +19,7 @@ export type Tagged = Item & {
   tags: Tags; // what the AI said
   overrides?: Partial<Tags>; // what the human corrected
   correctionNote?: string;
+  notes: Notes;
   reason: string;
   quote: string;
   confidence: "low" | "medium" | "high";

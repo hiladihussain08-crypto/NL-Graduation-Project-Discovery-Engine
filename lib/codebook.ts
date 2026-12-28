@@ -12,7 +12,9 @@ export type FieldKey =
   | "trust_signal"
   | "awkwardness"
   | "amount_band"
-  | "group_size";
+  | "group_size"
+  | "expectation"
+  | "time_to_settle";
 
 export type FieldDef = {
   key: FieldKey;
@@ -128,9 +130,58 @@ export const FIELDS: FieldDef[] = [
       { value: "unknown", label: "Unknown", definition: "Size not stated or inferable." },
     ],
   },
+  {
+    key: "expectation",
+    label: "What they expected",
+    question: "Why people add expenses and what they expect next.",
+    values: [
+      { value: "pays_soon", label: "Everyone pays soon", definition: "Expected the others to pay promptly." },
+      { value: "app_tracks", label: "App keeps count", definition: "Added it so the app would track who owes what." },
+      { value: "app_reminds", label: "App chases", definition: "Expected the app to remind or chase people." },
+      { value: "no_expectation", label: "No expectation", definition: "Added it with no particular expectation." },
+      { value: "unclear", label: "Unclear", definition: "Not stated or inferable." },
+    ],
+  },
+  {
+    key: "time_to_settle",
+    label: "How long it took",
+    question: "How long it took to settle, or whether it did.",
+    values: [
+      { value: "within_week", label: "Within a week", definition: "Settled within about a week." },
+      { value: "weeks", label: "1 to 4 weeks", definition: "Took between 1 and 4 weeks to settle." },
+      { value: "months", label: "More than a month", definition: "Took more than a month to settle." },
+      { value: "never", label: "Never or dropped", definition: "Never settled, or the balance was dropped." },
+      { value: "unknown", label: "Unknown", definition: "Timing not stated or inferable." },
+    ],
+  },
+];
+
+export type TextFieldKey = "what_was_said" | "unmet_need";
+
+export type TextFieldDef = {
+  key: TextFieldKey;
+  label: string;
+  maxWords: number;
+  definition: string;
+};
+
+export const TEXT_FIELDS: TextFieldDef[] = [
+  {
+    key: "what_was_said",
+    label: "What was said",
+    maxWords: 20,
+    definition: "A paraphrase of what people say to each other about the money, in the group or outside the app. Empty string if the post does not say.",
+  },
+  {
+    key: "unmet_need",
+    label: "Unmet need",
+    maxWords: 15,
+    definition: "One line stating what the person wishes existed or worked differently, phrased as a need, not a feature. Empty string if the post states none. Never invent one.",
+  },
 ];
 
 export const FIELD_KEYS = FIELDS.map((f) => f.key);
+export const TEXT_FIELD_KEYS = TEXT_FIELDS.map((f) => f.key);
 
 export function getField(key: FieldKey): FieldDef {
   const f = FIELDS.find((x) => x.key === key);
@@ -174,11 +225,13 @@ RULES
 5. "reason" is one short sentence (max 25 words) explaining the stuck_step and post-type labels.
 6. "quote" is a short phrase (max 12 words) copied exactly from the post that best supports your labels. Use "" if none.
 7. "confidence" is "low", "medium" or "high" for how sure you are overall.
+8. "what_was_said" (max 20 words): paraphrase what people say to each other about the money, in the group or outside the app. Use "" if the post does not say. Never include names, phone numbers, UPI IDs or exact personal details; paraphrase instead.
+9. "unmet_need" (max 15 words): one line stating what the person wishes existed or worked differently, phrased as a need, not a feature. Use "" if the post states none. Never invent one. Never include names, phone numbers, UPI IDs or exact personal details.
 
 CODEBOOK
 ${buildCodebookText()}
 
 OUTPUT
 Return ONLY a JSON array, no prose and no code fences. One object per post, in the same order, shaped like:
-{"id": "<post id>", ${FIELD_KEYS.map((k) => `"${k}": "<value>"`).join(", ")}, "reason": "...", "quote": "...", "confidence": "low|medium|high"}`;
+{"id": "<post id>", ${FIELD_KEYS.map((k) => `"${k}": "<value>"`).join(", ")}, "what_was_said": "...", "unmet_need": "...", "reason": "...", "quote": "...", "confidence": "low|medium|high"}`;
 }

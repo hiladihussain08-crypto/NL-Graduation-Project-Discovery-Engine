@@ -662,6 +662,46 @@ td select {
   font-size: 16px;
 }
 
+.theme-row {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.theme-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.theme-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.theme-description {
+  color: var(--text-secondary);
+  font-size: 14px;
+  margin: 4px 0 var(--space-1);
+}
+
+.theme-example {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-style: italic;
+}
+
+.note-list {
+  margin: 0;
+  padding-left: var(--space-2);
+  font-size: 14px;
+}
+
+.note-list li + li {
+  margin-top: var(--space-1);
+}
+
 .reason-list {
   list-style: none;
   margin: var(--space-2) 0 0;

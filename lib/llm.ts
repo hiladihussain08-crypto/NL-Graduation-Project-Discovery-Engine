@@ -26,7 +26,7 @@ async function callGemini(system: string, user: string): Promise<string> {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 4096, responseMimeType: "application/json" },
+      generationConfig: { temperature: 0, maxOutputTokens: 6000, responseMimeType: "application/json" },
     }),
   });
   if (res.status === 429) throw new LlmError("Model rate limit reached (free tier). Wait a minute and retry.", 429);

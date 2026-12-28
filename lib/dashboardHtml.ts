@@ -11,13 +11,21 @@ export type DashboardPost = {
   awkwardness: string;
   amount_band: string;
   group_size: string;
+  role: string;
+  expectation: string;
+  time_to_settle: string;
+  what_was_said: string;
+  unmet_need: string;
   quote: string;
   reason: string;
   confidence: string;
 };
 
+export type NeedTheme = { name: string; description: string; ids: string[] };
+
 export type DashboardInput = {
   posts: DashboardPost[];
+  themes: NeedTheme[];
   influence: Record<string, number>; // 1 / 3 / 5 per stuck step
   hasDemoPosts: boolean;
   date: string; // YYYY-MM-DD
@@ -32,7 +40,9 @@ function esc(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function optionsFor(field: "group_type" | "sentiment_type", labels: Record<string, Record<string, string>>): string {
+type FilterField = "group_type" | "sentiment_type" | "group_size" | "amount_band";
+
+function optionsFor(field: FilterField, labels: Record<string, Record<string, string>>): string {
   const fieldDef = FIELDS.find((f) => f.key === field)!;
   return `<option value="">All</option>` + fieldDef.values
     .map((v) => `<option value="${esc(v.value)}">${esc(labels[field]?.[v.value] ?? v.label)}</option>`)
@@ -49,6 +59,7 @@ export function buildDashboardHtml(input: DashboardInput): string {
 
   const payload = {
     posts: input.posts,
+    themes: input.themes,
     influence: input.influence,
     fieldLabels,
     valueLabels,
@@ -62,6 +73,13 @@ export function buildDashboardHtml(input: DashboardInput): string {
     ...(count < 30 ? ["Early read: fewer than 30 posts."] : []),
     ...(input.hasDemoPosts ? ["Includes made-up demo posts, not real evidence."] : []),
   ].map((c) => `<p>${esc(c)}</p>`).join("");
+
+  const filters: { id: string; field: FilterField; label: string }[] = [
+    { id: "group-type", field: "group_type", label: fieldLabels.group_type },
+    { id: "post-type", field: "sentiment_type", label: fieldLabels.sentiment_type },
+    { id: "group-size", field: "group_size", label: fieldLabels.group_size },
+    { id: "amount", field: "amount_band", label: fieldLabels.amount_band },
+  ];
 
   return `<!doctype html>
 <html lang="en">
@@ -109,9 +127,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 .wrap { max-width: 960px; margin: 0 auto; padding: 24px 16px 32px; }
-h1, h2 { font-weight: 500; margin: 0; }
+h1, h2, h3 { font-weight: 500; margin: 0; }
 h1 { font-size: 24px; }
 h2 { font-size: 16px; margin-bottom: 10px; }
+h3 { font-size: 14px; }
 .sub { color: var(--secondary); font-size: 14px; margin: 4px 0 16px; }
 .banner {
   border-left: 4px solid var(--warn-line);
@@ -132,11 +151,11 @@ h2 { font-size: 16px; margin-bottom: 10px; }
 }
 .answer-reason { font-size: 22px; font-weight: 500; margin: 0 0 4px; }
 .answer-line { color: var(--secondary); margin: 0; }
-.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 12px; }
-.filter { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--secondary); }
+.filters { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; margin-bottom: 12px; }
+.filter { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--secondary); flex: 1 1 160px; min-width: 0; }
 select {
   min-height: 44px;
-  min-width: 180px;
+  width: 100%;
   padding: 8px 14px;
   border: 1px solid var(--line);
   border-radius: 9999px;
@@ -144,8 +163,8 @@ select {
   color: var(--text);
   font: inherit;
 }
-:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.showing { margin-left: auto; color: var(--secondary); font-size: 14px; }
+:focus-visible, summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.showing { flex: 1 1 100%; color: var(--secondary); font-size: 14px; }
 .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .bar-row {
   display: grid;
@@ -160,16 +179,34 @@ select {
 .bar-track { grid-column: 1 / -1; height: 10px; border-radius: 9999px; background: var(--track); overflow: hidden; }
 .bar-fill { height: 100%; background: var(--primary); border-radius: 9999px; }
 .empty { color: var(--secondary); font-size: 13px; margin: 0; }
+.theme-row { padding: 10px 0; border-top: 1px solid var(--line); }
+.theme-row:first-child { border-top: 0; padding-top: 0; }
+.theme-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.theme-description { color: var(--secondary); font-size: 13px; margin: 2px 0 6px; }
+.theme-example { color: var(--secondary); font-size: 12px; font-style: italic; margin-top: 4px; }
 .quotes { margin: 0; padding: 0; list-style: none; }
 .quotes li { padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .quotes li:first-child { border-top: 0; padding-top: 0; }
 .quote-id { color: var(--secondary); margin-right: 8px; }
+.notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); }
+.notes li + li { margin-top: 4px; }
+.detail-wrap { padding: 0; }
+.detail-wrap summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 0 16px;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 500;
+}
+.detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; padding: 0 16px 16px; border-top: 1px solid var(--line); }
+.detail-grid > div { padding-top: 14px; }
 footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 8px 0 0; }
 [hidden] { display: none !important; }
 @media (max-width: 760px) {
-  .charts { grid-template-columns: minmax(0, 1fr); }
-  .showing { margin-left: 0; }
-  select { width: 100%; }
+  .charts, .detail-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @page { size: A4 portrait; margin: 10mm; }
 @media print {
@@ -185,21 +222,23 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
     --warn-bg: #ffffff;
     --warn-text: #202124;
   }
-  body { background: #ffffff; color: #202124; font-size: 11px; }
+  body { background: #ffffff; color: #202124; font-size: 10px; line-height: 1.3; }
   .wrap { padding: 0; max-width: none; }
-  h1 { font-size: 18px; }
-  .sub, .banner { margin-bottom: 8px; }
-  .banner { padding: 8px 12px; }
-  .card { padding: 8px 12px; margin-bottom: 8px; border-radius: 8px; break-inside: avoid; }
-  .answer-reason { font-size: 16px; }
+  h1 { font-size: 16px; }
+  h2 { font-size: 12px; margin-bottom: 5px; }
+  .sub, .banner { margin-bottom: 6px; }
+  .banner { padding: 6px 10px; font-size: 9px; }
+  .banner p + p { margin-top: 2px; }
+  .card { padding: 7px 10px; margin-bottom: 6px; border-radius: 8px; break-inside: avoid; }
+  .answer-reason { font-size: 14px; }
   .filters { display: none; }
-  .charts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .chart { padding: 8px 10px; }
-  h2 { font-size: 13px; margin-bottom: 6px; }
-  .bar-row { margin-bottom: 4px; font-size: 9px; }
-  .bar-track { height: 6px; }
-  .quotes li { padding: 3px 0; font-size: 10px; }
-  footer { padding-top: 4px; font-size: 10px; }
+  .charts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .bar-row { margin-bottom: 3px; font-size: 8px; }
+  .bar-track { height: 5px; }
+  .theme-row { padding: 4px 0; }
+  .theme-description, .theme-example { font-size: 8px; margin: 1px 0 3px; }
+  .quotes li, .notes { font-size: 8px; }
+  footer { padding-top: 4px; font-size: 9px; }
 }
 </style>
 </head>
@@ -216,12 +255,9 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
     <p class="answer-line" id="answer-line"></p>
   </div>
   <div class="filters" aria-label="Filter results">
-    <label class="filter" for="group-type">${esc(fieldLabels.group_type)}
-      <select id="group-type">${optionsFor("group_type", valueLabels)}</select>
-    </label>
-    <label class="filter" for="post-type">${esc(fieldLabels.sentiment_type)}
-      <select id="post-type">${optionsFor("sentiment_type", valueLabels)}</select>
-    </label>
+    ${filters.map((f) => `<label class="filter" for="${f.id}">${esc(f.label)}
+      <select id="${f.id}">${optionsFor(f.field, valueLabels)}</select>
+    </label>`).join("\n    ")}
     <span class="showing" id="showing" role="status"></span>
   </div>
   <div class="charts">
@@ -238,19 +274,41 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
       <div id="chart-posted"></div>
     </div>
   </div>
+  <section class="card" id="themes" hidden>
+    <h2>What people wish existed</h2>
+    <div id="themes-list"></div>
+  </section>
   <section class="card" id="quotes" hidden>
     <h2>In their words</h2>
     <ul class="quotes" id="quotes-list"></ul>
   </section>
+  <details class="card detail-wrap">
+    <summary>More detail</summary>
+    <div class="detail-grid">
+      <div><h3>What they expected</h3><div id="detail-expected"></div></div>
+      <div><h3>How long it took</h3><div id="detail-time"></div></div>
+      <div><h3>Who posted</h3><div id="detail-role"></div></div>
+      <div><h3>Do they trust the balances?</h3><div id="detail-trust"></div></div>
+      <div><h3>Did it feel awkward?</h3><div id="detail-awkward"></div></div>
+      <div><h3>What people say to each other</h3><ul class="notes" id="detail-notes"></ul></div>
+    </div>
+  </details>
   <footer>Student case study. Not affiliated with or endorsed by Google.</footer>
 </div>
 <script id="dashboard-data" type="application/json">${safeJson(payload)}</script>
 <script>
 (function () {
   var data = JSON.parse(document.getElementById("dashboard-data").textContent);
-  var posts = data.posts, influence = data.influence, valueLabels = data.valueLabels;
-  var groupSel = document.getElementById("group-type");
-  var postSel = document.getElementById("post-type");
+  var posts = data.posts, themes = data.themes, influence = data.influence, valueLabels = data.valueLabels;
+  var filters = ["group-type", "post-type", "group-size", "amount"];
+  var fieldOf = {
+    "group-type": "group_type",
+    "post-type": "sentiment_type",
+    "group-size": "group_size",
+    "amount": "amount_band"
+  };
+  var sels = {};
+  filters.forEach(function (id) { sels[id] = document.getElementById(id); });
 
   function label(field, value) {
     return (valueLabels[field] && valueLabels[field][value]) || value || "—";
@@ -296,6 +354,9 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
       Object.keys(c).filter(function (k) { return !(valueLabels[field] && valueLabels[field][k]); })
     );
   }
+  function barEntries(field, c) {
+    return orderOf(field, c).map(function (k) { return [k, c[k] || 0]; });
+  }
   function rank(list) {
     var c = counts(list, "stuck_step");
     var blocked = Object.keys(c).filter(function (k) { return k !== "settled_smoothly" && k !== "unclear"; });
@@ -308,10 +369,57 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
     }).sort(function (a, b) { return b.score - a.score; });
     return { top: ranked[0], total: total, ranked: ranked };
   }
+  function renderThemes(list) {
+    var section = document.getElementById("themes");
+    var container = document.getElementById("themes-list");
+    container.textContent = "";
+    var byId = {};
+    list.forEach(function (p) { byId[p.id] = p; });
+    var needTotal = list.filter(function (p) { return p.unmet_need && p.unmet_need.trim(); }).length;
+    var ranked = themes.map(function (t) {
+      var members = (t.ids || []).map(function (id) { return byId[id]; }).filter(function (p) { return p && p.unmet_need && p.unmet_need.trim(); });
+      var example = members.length ? (members[0].unmet_need || "") : "";
+      return { name: t.name, description: t.description, count: members.length, example: example };
+    }).filter(function (t) { return t.count > 0; }).sort(function (a, b) { return b.count - a.count; }).slice(0, 6);
+    if (!needTotal || !ranked.length) { section.hidden = true; return; }
+    section.hidden = false;
+    ranked.forEach(function (t) {
+      var row = document.createElement("div");
+      row.className = "theme-row";
+      var head = document.createElement("div");
+      head.className = "theme-head";
+      var name = document.createElement("h3");
+      name.textContent = t.name;
+      var cnt = document.createElement("span");
+      cnt.className = "bar-count";
+      cnt.textContent = t.count + " of " + needTotal + " posts";
+      head.appendChild(name); head.appendChild(cnt); row.appendChild(head);
+      var desc = document.createElement("div");
+      desc.className = "theme-description";
+      desc.textContent = t.description;
+      row.appendChild(desc);
+      var track = document.createElement("div");
+      track.className = "bar-track";
+      var fill = document.createElement("div");
+      fill.className = "bar-fill";
+      fill.style.width = (t.count / needTotal * 100) + "%";
+      track.appendChild(fill);
+      row.appendChild(track);
+      if (t.example) {
+        var ex = document.createElement("div");
+        ex.className = "theme-example";
+        ex.textContent = "“" + t.example + "”";
+        row.appendChild(ex);
+      }
+      container.appendChild(row);
+    });
+  }
   function render() {
     var list = posts.filter(function (p) {
-      return (!groupSel.value || p.group_type === groupSel.value) &&
-        (!postSel.value || p.sentiment_type === postSel.value);
+      return filters.every(function (id) {
+        var v = sels[id].value;
+        return !v || p[fieldOf[id]] === v;
+      });
     });
     document.getElementById("showing").textContent = "Showing " + list.length + " of " + posts.length + " posts";
     var r = rank(list);
@@ -331,20 +439,33 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
       "stuck_step",
       r.total
     );
-    var paid = counts(list, "settle_method");
-    renderBars(
-      document.getElementById("chart-paid"),
-      orderOf("settle_method", paid).map(function (k) { return [k, paid[k] || 0]; }),
-      "settle_method",
-      list.length
-    );
-    var posted = counts(list, "sentiment_type");
-    renderBars(
-      document.getElementById("chart-posted"),
-      orderOf("sentiment_type", posted).map(function (k) { return [k, posted[k] || 0]; }),
-      "sentiment_type",
-      list.length
-    );
+    renderBars(document.getElementById("chart-paid"), barEntries("settle_method", counts(list, "settle_method")), "settle_method", list.length);
+    renderBars(document.getElementById("chart-posted"), barEntries("sentiment_type", counts(list, "sentiment_type")), "sentiment_type", list.length);
+    renderThemes(list);
+
+    var detailBars = [
+      ["detail-expected", "expectation"],
+      ["detail-time", "time_to_settle"],
+      ["detail-role", "role"],
+      ["detail-trust", "trust_signal"],
+      ["detail-awkward", "awkwardness"]
+    ];
+    detailBars.forEach(function (pair) {
+      renderBars(document.getElementById(pair[0]), barEntries(pair[1], counts(list, pair[1])), pair[1], list.length);
+    });
+    var notesEl = document.getElementById("detail-notes");
+    notesEl.textContent = "";
+    list.filter(function (p) { return p.what_was_said && p.what_was_said.trim(); }).slice(0, 5).forEach(function (p) {
+      var li = document.createElement("li");
+      li.textContent = "“" + p.what_was_said + "”";
+      notesEl.appendChild(li);
+    });
+    if (!notesEl.children.length) {
+      notesEl.hidden = true;
+    } else {
+      notesEl.hidden = false;
+    }
+
     var quotesSection = document.getElementById("quotes");
     var quotesList = document.getElementById("quotes-list");
     quotesList.textContent = "";
@@ -368,8 +489,7 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
       });
     }
   }
-  groupSel.addEventListener("change", render);
-  postSel.addEventListener("change", render);
+  filters.forEach(function (id) { sels[id].addEventListener("change", render); });
   render();
 })();
 </script>

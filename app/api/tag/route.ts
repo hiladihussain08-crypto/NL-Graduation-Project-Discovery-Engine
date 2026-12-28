@@ -2,30 +2,13 @@ import { NextResponse } from "next/server";
 import { buildSystemPrompt } from "@/lib/codebook";
 import { cleanResult, extractJsonArray, RawResult } from "@/lib/validate";
 import { LlmError, callModel, providerInUse } from "@/lib/llm";
+import { rateLimited } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_ITEMS_PER_REQUEST = 8;
+const MAX_ITEMS_PER_REQUEST = 6;
 const MAX_CHARS_PER_ITEM = 1500;
-const WINDOW_MS = 60 * 60 * 1000;
-const LIMIT = Number(process.env.RATE_LIMIT_PER_HOUR ?? 40);
-
-// Best-effort limiter (in-memory, so it resets when the serverless instance restarts).
-// For a hard cost cap, also set a monthly spend limit in the Anthropic console.
-const hits = new Map<string, number[]>();
-
-function rateLimited(ip: string): boolean {
-  const now = Date.now();
-  const recent = (hits.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-  if (recent.length >= LIMIT) {
-    hits.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  hits.set(ip, recent);
-  return false;
-}
 
 export async function POST(req: Request) {
   if (!providerInUse()) {

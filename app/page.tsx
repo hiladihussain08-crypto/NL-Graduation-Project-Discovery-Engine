@@ -7,7 +7,7 @@ import { parseCSV, toCSV } from "@/lib/csv";
 import { buildDashboardHtml, DashboardPost } from "@/lib/dashboardHtml";
 import { SAMPLE_POSTS } from "@/lib/sample";
 
-const BATCH = 8;
+const BATCH = 6;
 const MAX_ITEMS = 120;
 const GOLD_FIELDS: FieldKey[] = ["sentiment_type", "group_type", "stuck_step", "settle_method"];
 const DEFAULT_INFLUENCE: Record<string, number> = {
@@ -21,6 +21,7 @@ const DEFAULT_INFLUENCE: Record<string, number> = {
 type Theme = "dark" | "light";
 type Screen = "home" | "findings" | "review" | "validate" | "share";
 type AddMode = "paste" | "csv";
+type NeedTheme = { name: string; description: string; ids: string[] };
 
 function download(name: string, content: string, type = "text/csv;charset=utf-8") {
   const blob = new Blob([content], { type });
@@ -106,6 +107,8 @@ export default function Home() {
   const [influence, setInfluence] = useState<Record<string, number>>(DEFAULT_INFLUENCE);
   const [xRow, setXRow] = useState<FieldKey>("group_type");
   const [showAllReview, setShowAllReview] = useState(false);
+  const [needThemes, setNeedThemes] = useState<NeedTheme[]>([]);
+  const [needThemesError, setNeedThemesError] = useState("");
   const [theme, setTheme] = useState<Theme>("dark");
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -207,12 +210,16 @@ export default function Home() {
       .slice(0, MAX_ITEMS);
     setItems(lines.map((text, i) => ({ id: `p${i + 1}`, source: "Pasted", text })));
     setTagged([]);
+    setNeedThemes([]);
+    setNeedThemesError("");
     setError("");
   }
 
   function loadSample() {
     setItems(SAMPLE_POSTS.map((p, i) => ({ id: `demo${i + 1}`, source: p.source, text: p.text })));
     setTagged([]);
+    setNeedThemes([]);
+    setNeedThemesError("");
     setError("");
   }
 
@@ -240,6 +247,8 @@ export default function Home() {
     });
     setItems(out.filter((x) => x.text.trim()));
     setTagged([]);
+    setNeedThemes([]);
+    setNeedThemesError("");
     if (rows.length - 1 > MAX_ITEMS) setError(`Only the first ${MAX_ITEMS} rows were loaded.`);
   }
 
@@ -259,13 +268,43 @@ export default function Home() {
     setCsvFile(null);
     setError("");
     setProgress("");
+    setNeedThemes([]);
+    setNeedThemesError("");
     setModalOpen(false);
     setScreen("home");
+  }
+
+  async function groupNeeds(taggedItems: Tagged[]) {
+    const needs = taggedItems
+      .filter((t) => !t.error && t.notes?.unmet_need?.trim())
+      .map((t) => ({ id: t.id, need: t.notes.unmet_need.trim() }));
+    if (needs.length < 5) {
+      setNeedThemes([]);
+      setNeedThemesError("");
+      return;
+    }
+    setProgress("Grouping needs…");
+    try {
+      const res = await fetch("/api/themes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: needs }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not group needs");
+      setNeedThemes(Array.isArray(data.themes) ? data.themes : []);
+      setNeedThemesError("");
+    } catch {
+      setNeedThemes([]);
+      setNeedThemesError("Could not group needs.");
+    }
   }
 
   async function runTagging() {
     setBusy(true);
     setError("");
+    setNeedThemes([]);
+    setNeedThemesError("");
     const results: Tagged[] = [];
     try {
       for (let i = 0; i < items.length; i += BATCH) {
@@ -288,17 +327,29 @@ export default function Home() {
         for (const b of batch) {
           const r = (data.results as any[]).find((x) => x.id === b.id);
           if (!r || r.error) {
-            results.push({ ...b, tags: {} as Tagged["tags"], reason: "", quote: "", confidence: "low", fixed: [], error: r?.error ?? "No result" });
+            results.push({ ...b, tags: {} as Tagged["tags"], notes: { what_was_said: "", unmet_need: "" }, reason: "", quote: "", confidence: "low", fixed: [], error: r?.error ?? "No result" });
           } else {
-            results.push({ ...b, tags: r.tags, reason: r.reason, quote: r.quote, confidence: r.confidence, fixed: r.fixed ?? [] });
+            results.push({ ...b, tags: r.tags, notes: r.notes ?? { what_was_said: "", unmet_need: "" }, reason: r.reason, quote: r.quote, confidence: r.confidence, fixed: r.fixed ?? [] });
           }
         }
         setTagged([...results]);
       }
+      await groupNeeds(results);
       setScreen("findings");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
       setTagged([...results]);
+    } finally {
+      setBusy(false);
+      setProgress("");
+    }
+  }
+
+  async function retryGrouping() {
+    setBusy(true);
+    setError("");
+    try {
+      await groupNeeds(done);
     } finally {
       setBusy(false);
       setProgress("");
@@ -335,6 +386,19 @@ export default function Home() {
   const reviewItems = showAllReview || needsReview.length === 0 ? tagged : needsReview;
   const stuckTotal = opps.reduce((sum, o) => sum + o.count, 0);
   const top = opps[0];
+  const needItems = useMemo(() => done.filter((t) => t.notes?.unmet_need?.trim()), [done]);
+  const needThemesRanked = useMemo(() => {
+    const byId = new Map(done.map((t) => [t.id, t]));
+    return needThemes
+      .map((th) => {
+        const members = th.ids.map((id) => byId.get(id)).filter((t): t is Tagged => !!t && !t.error);
+        const example = members.find((t) => t.notes?.unmet_need?.trim())?.notes.unmet_need ?? "";
+        return { ...th, count: members.length, example };
+      })
+      .filter((t) => t.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  }, [needThemes, done]);
   const sentimentCounts = countBy(done, "sentiment_type");
   const sentimentTotal = Object.values(sentimentCounts).reduce((a, b) => a + b, 0);
   const sentimentOrder: { value: string; label: string; status: "error" | "warning" | "success" }[] = [
@@ -344,10 +408,10 @@ export default function Home() {
   ];
 
   function exportResults() {
-    const head = ["id", "source", "text", ...FIELD_KEYS.map((k) => `ai_${k}`), ...FIELD_KEYS.map((k) => `final_${k}`), "reason", "quote", "confidence", "correction_note"];
+    const head = ["id", "source", "text", ...FIELD_KEYS.map((k) => `ai_${k}`), ...FIELD_KEYS.map((k) => `final_${k}`), "what_was_said", "unmet_need", "reason", "quote", "confidence", "correction_note"];
     const rows = tagged
       .filter((t) => !t.error)
-      .map((t) => [t.id, t.source, t.text, ...FIELD_KEYS.map((k) => t.tags[k]), ...FIELD_KEYS.map((k) => effective(t)[k]), t.reason, t.quote, t.confidence, t.correctionNote ?? ""]);
+      .map((t) => [t.id, t.source, t.text, ...FIELD_KEYS.map((k) => t.tags[k]), ...FIELD_KEYS.map((k) => effective(t)[k]), t.notes?.what_was_said ?? "", t.notes?.unmet_need ?? "", t.reason, t.quote, t.confidence, t.correctionNote ?? ""]);
     download("tagged-results.csv", toCSV([head, ...rows]));
   }
 
@@ -364,6 +428,11 @@ export default function Home() {
         awkwardness: f.awkwardness,
         amount_band: f.amount_band,
         group_size: f.group_size,
+        role: f.role,
+        expectation: f.expectation,
+        time_to_settle: f.time_to_settle,
+        what_was_said: t.notes?.what_was_said ?? "",
+        unmet_need: t.notes?.unmet_need ?? "",
         quote: t.quote,
         reason: t.reason,
         confidence: t.confidence,
@@ -372,6 +441,7 @@ export default function Home() {
     const date = new Date().toISOString().slice(0, 10);
     const html = buildDashboardHtml({
       posts,
+      themes: needThemesRanked.map((th) => ({ name: th.name, description: th.description, ids: th.ids })),
       influence,
       hasDemoPosts: done.some((t) => /demo|synthetic/i.test(t.source)),
       date,
@@ -562,6 +632,41 @@ export default function Home() {
               </ol>
             </div>
 
+            {needItems.length > 0 && (
+              <div className="card">
+                <h2>What people wish existed</h2>
+                {needThemesError && (
+                  <p className="muted small" style={{ marginTop: 8 }}>
+                    {needThemesError}{" "}
+                    <TextLink onClick={retryGrouping}>Try grouping again</TextLink>
+                  </p>
+                )}
+                {needThemesRanked.length === 0 ? (
+                  <p className="muted" style={{ marginTop: 8 }}>
+                    {busy ? "Grouping needs…" : "No grouped themes yet."}
+                  </p>
+                ) : (
+                  <div style={{ marginTop: 8 }}>
+                    {needThemesRanked.map((th) => (
+                      <div className="theme-row" key={th.name}>
+                        <div className="theme-head">
+                          <h3>{th.name}</h3>
+                          <span className="bar-count">{th.count} of {needItems.length} posts</span>
+                        </div>
+                        <div className="theme-description">{th.description}</div>
+                        <div className="bar-row count-bar">
+                          <div className="bar-track" role="presentation">
+                            <div className="bar-fill" style={{ width: `${(th.count / (needItems.length || 1)) * 100}%` }} />
+                          </div>
+                        </div>
+                        {th.example && <div className="theme-example">“{th.example}”</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="card">
               <h2>What people posted</h2>
               <div className="stacked-bar" role="presentation">
@@ -604,6 +709,28 @@ export default function Home() {
                 <div className="details-section">
                   <h3>Did it feel awkward?</h3>
                   <Bars counts={countBy(done, "awkwardness")} field="awkwardness" />
+                </div>
+                <div className="details-section">
+                  <h3>What they expected</h3>
+                  <Bars counts={countBy(done, "expectation")} field="expectation" />
+                </div>
+                <div className="details-section">
+                  <h3>How long it took</h3>
+                  <Bars counts={countBy(done, "time_to_settle")} field="time_to_settle" />
+                </div>
+                <div className="details-section">
+                  <h3>Who posted</h3>
+                  <Bars counts={countBy(done, "role")} field="role" />
+                </div>
+                <div className="details-section">
+                  <h3>What people say to each other</h3>
+                  <ul className="note-list">
+                    {done.filter((t) => t.notes?.what_was_said?.trim()).slice(0, 5).map((t) => (
+                      <li key={t.id}>
+                        <span className="muted small">{t.id}: </span>“{t.notes.what_was_said}”
+                      </li>
+                    ))}
+                  </ul>
                 </div>
                 <div className="details-section">
                   <div className="row-between" style={{ marginBottom: 16 }}>
@@ -744,6 +871,16 @@ export default function Home() {
                                 </span>
                                 <div style={{ marginTop: 8 }}>{t.reason}</div>
                                 {t.quote && <div className="quote" style={{ marginTop: 8 }}>“{t.quote}”</div>}
+                                {t.notes?.what_was_said && (
+                                  <p className="muted small" style={{ marginTop: 8 }}>
+                                    <strong>What was said:</strong> {t.notes.what_was_said}
+                                  </p>
+                                )}
+                                {t.notes?.unmet_need && (
+                                  <p className="muted small" style={{ marginTop: 4 }}>
+                                    <strong>Unmet need:</strong> {t.notes.unmet_need}
+                                  </p>
+                                )}
                                 {t.overrides && Object.keys(t.overrides).length > 0 && (
                                   <input type="text" placeholder="Why did you change it?" value={t.correctionNote ?? ""} onChange={(e) => setNote(t.id, e.target.value)} style={{ marginTop: 8 }} />
                                 )}
