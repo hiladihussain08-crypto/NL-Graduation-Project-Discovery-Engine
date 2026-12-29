@@ -66,6 +66,7 @@ export async function POST(req: Request) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Unknown error";
     const status = e instanceof LlmError ? e.status : 502;
-    return NextResponse.json({ error: `Tagging failed: ${msg}` }, { status });
+    const error = msg.startsWith("Google's free AI is busy") ? msg : `Tagging failed: ${msg}`;
+    return NextResponse.json({ error }, { status });
   }
 }

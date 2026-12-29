@@ -68,6 +68,7 @@ Rules:
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Unknown error";
     const status = e instanceof LlmError ? e.status : 502;
-    return NextResponse.json({ error: `Theme grouping failed: ${msg}` }, { status });
+    const error = msg.startsWith("Google's free AI is busy") ? msg : `Theme grouping failed: ${msg}`;
+    return NextResponse.json({ error }, { status });
   }
 }

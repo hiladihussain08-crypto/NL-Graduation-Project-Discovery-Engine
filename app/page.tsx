@@ -195,6 +195,11 @@ export default function Home() {
 
   const done = useMemo(() => tagged.filter((t) => !t.error), [tagged]);
   const failed = useMemo(() => tagged.filter((t) => t.error), [tagged]);
+  const remainingUntagged = useMemo(
+    () => items.filter((it) => !tagged.some((t) => t.id === it.id && !t.error)),
+    [items, tagged],
+  );
+  const hasPartialTag = tagged.length > 0 && remainingUntagged.length > 0;
 
   function openModal(opener?: HTMLElement | null) {
     openerRef.current = opener ?? (document.activeElement as HTMLElement | null);
@@ -300,16 +305,21 @@ export default function Home() {
     }
   }
 
-  async function runTagging() {
+  async function runTagging(opts?: { onlyRemaining?: boolean }) {
+    const onlyRemaining = opts?.onlyRemaining ?? false;
+    const queue = onlyRemaining ? items.filter((it) => !tagged.some((t) => t.id === it.id && !t.error)) : items;
     setBusy(true);
     setError("");
-    setNeedThemes([]);
-    setNeedThemesError("");
-    const results: Tagged[] = [];
+    if (!onlyRemaining) {
+      setNeedThemes([]);
+      setNeedThemesError("");
+    }
+    const results: Tagged[] = onlyRemaining ? tagged.filter((t) => !t.error) : [];
     try {
-      for (let i = 0; i < items.length; i += BATCH) {
-        const batch = items.slice(i, i + BATCH);
-        setProgress(`Tagging ${Math.min(i + BATCH, items.length)} of ${items.length}…`);
+      for (let i = 0; i < queue.length; i += BATCH) {
+        const batch = queue.slice(i, i + BATCH);
+        const doneCount = results.length + Math.min(i + BATCH, queue.length);
+        setProgress(`Tagging ${doneCount} of ${items.length}...`);
         let res: Response;
         let data: any;
         for (let attempt = 0; ; attempt++) {
@@ -320,7 +330,7 @@ export default function Home() {
           });
           data = await res.json();
           if (res.status !== 429 || attempt >= 3) break;
-          setProgress(`Free-tier limit reached, waiting 20s then retrying (${Math.min(i + BATCH, items.length)} of ${items.length})…`);
+          setProgress(`Free-tier limit reached, waiting 20s then retrying (${doneCount} of ${items.length})...`);
           await new Promise((r) => setTimeout(r, 20000));
         }
         if (!res.ok) throw new Error(data.error ?? "Request failed");
@@ -334,7 +344,7 @@ export default function Home() {
         }
         setTagged([...results]);
       }
-      await groupNeeds(results);
+      await groupNeeds(results.filter((t) => !t.error));
       setScreen("findings");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
@@ -523,19 +533,33 @@ export default function Home() {
                   </>
                 ) : (
                   <>
-                    <button type="button" className="btn" onClick={runTagging} disabled={busy}>
-                      {busy ? progress || "Working…" : `Analyze ${items.length} posts`}
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => runTagging(hasPartialTag ? { onlyRemaining: true } : undefined)}
+                      disabled={busy}
+                    >
+                      {busy
+                        ? progress || "Working..."
+                        : hasPartialTag
+                          ? `Try again (${remainingUntagged.length} remaining)`
+                          : `Analyze ${items.length} posts`}
                     </button>
                     <button type="button" className="btn btn-secondary" onClick={(e) => openModal(e.currentTarget)} disabled={busy}>
                       Change posts
                     </button>
+                    {hasPartialTag && !busy && (
+                      <TextLink onClick={startOver} className="small">Start over</TextLink>
+                    )}
                   </>
                 )}
               </div>
               <p className="hero-caption muted">
                 {items.length === 0
                   ? "12 made-up posts, no file needed. Public text only: no names, phone numbers, UPI IDs or payment details."
-                  : `${items.length} posts ready.`}
+                  : hasPartialTag
+                    ? `${done.length} of ${items.length} posts tagged. ${remainingUntagged.length} still need tagging.`
+                    : `${items.length} posts ready.`}
               </p>
             </div>
 

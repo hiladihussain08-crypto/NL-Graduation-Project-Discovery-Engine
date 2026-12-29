@@ -17,30 +17,70 @@ export function providerInUse(): "gemini" | "anthropic" | null {
   return null;
 }
 
+const RETRYABLE = new Set([429, 500, 503]);
+const RETRY_DELAYS_MS = [2000, 4000, 8000];
+const BUSY_MESSAGE = "Google's free AI is busy right now. Wait a minute and press Analyze again.";
+
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function callGeminiModel(model: string, system: string, user: string, retries: number[]): Promise<string> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  let lastStatus = 502;
+  for (let attempt = 0; attempt <= retries.length; attempt++) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY as string },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 6000, responseMimeType: "application/json" },
+      }),
+    });
+
+    if (RETRYABLE.has(res.status)) {
+      lastStatus = res.status;
+      if (attempt < retries.length) {
+        await sleep(retries[attempt]);
+        continue;
+      }
+      throw new LlmError(BUSY_MESSAGE, res.status);
+    }
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new LlmError(`Gemini error ${res.status}: ${body.slice(0, 200)}`, 502);
+    }
+
+    const data = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      promptFeedback?: { blockReason?: string };
+    };
+    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    if (!text) throw new LlmError(`Gemini returned no text${data.promptFeedback?.blockReason ? ` (blocked: ${data.promptFeedback.blockReason})` : ""}.`);
+    return text;
+  }
+  throw new LlmError(BUSY_MESSAGE, lastStatus);
+}
+
 async function callGemini(system: string, user: string): Promise<string> {
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY as string },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 6000, responseMimeType: "application/json" },
-    }),
-  });
-  if (res.status === 429) throw new LlmError("Model rate limit reached (free tier). Wait a minute and retry.", 429);
-  if (!res.ok) {
-    const body = await res.text();
-    throw new LlmError(`Gemini error ${res.status}: ${body.slice(0, 200)}`, 502);
+  try {
+    return await callGeminiModel(model, system, user, RETRY_DELAYS_MS);
+  } catch (e) {
+    if (!(e instanceof LlmError) || !RETRYABLE.has(e.status)) throw e;
+    const fallback = process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash-lite";
+    if (fallback === model) throw new LlmError(BUSY_MESSAGE, e.status);
+    try {
+      return await callGeminiModel(fallback, system, user, []);
+    } catch (e2) {
+      if (e2 instanceof LlmError && RETRYABLE.has(e2.status)) {
+        throw new LlmError(BUSY_MESSAGE, e2.status);
+      }
+      throw e2;
+    }
   }
-  const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
-    promptFeedback?: { blockReason?: string };
-  };
-  const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-  if (!text) throw new LlmError(`Gemini returned no text${data.promptFeedback?.blockReason ? ` (blocked: ${data.promptFeedback.blockReason})` : ""}.`);
-  return text;
 }
 
 async function callAnthropic(system: string, user: string): Promise<string> {
