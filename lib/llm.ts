@@ -50,7 +50,7 @@ async function callGeminiModel(model: string, system: string, user: string, retr
 
     if (!res.ok) {
       const body = await res.text();
-      throw new LlmError(`Gemini error ${res.status}: ${body.slice(0, 200)}`, 502);
+      throw new LlmError(`Gemini error ${res.status}: ${body.slice(0, 200)}`, res.status);
     }
 
     const data = (await res.json()) as {
@@ -70,11 +70,13 @@ async function callGemini(system: string, user: string): Promise<string> {
     return await callGeminiModel(model, system, user, RETRY_DELAYS_MS);
   } catch (e) {
     if (!(e instanceof LlmError) || !RETRYABLE.has(e.status)) throw e;
-    const fallback = process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash-lite";
+    const fallback = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
     if (fallback === model) throw new LlmError(BUSY_MESSAGE, e.status);
     try {
       return await callGeminiModel(fallback, system, user, []);
     } catch (e2) {
+      // A retired fallback model (404) must not hide the original failure.
+      if (e2 instanceof LlmError && e2.status === 404) throw e;
       if (e2 instanceof LlmError && RETRYABLE.has(e2.status)) {
         throw new LlmError(BUSY_MESSAGE, e2.status);
       }
