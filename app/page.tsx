@@ -978,7 +978,7 @@ export default function Home() {
                         return (
                           <tr key={t.id}>
                             <td>{t.id}</td>
-                            <td>
+                            <td className="dot-cell">
                               <span className="legend-dot" style={{ background: colorFor("sentiment_type", f.sentiment_type) }} aria-hidden="true" />
                               {labelFor("sentiment_type", f.sentiment_type)}
                             </td>

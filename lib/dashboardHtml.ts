@@ -273,11 +273,12 @@ select {
 .donut-legend li { display: flex; align-items: center; gap: 8px; }
 .donut-legend li + li { margin-top: 6px; }
 .donut-legend strong { margin-left: auto; white-space: nowrap; font-weight: 500; }
-.legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+.legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .caution-line { color: var(--secondary); font-size: 13px; margin: 0 0 12px; }
 .count-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .count-tables h3 { margin-bottom: 8px; }
 .count-tables th:not(:first-child), .count-tables td:not(:first-child) { text-align: right; white-space: nowrap; }
+.count-tables td:first-child, .dot-cell { display: flex; align-items: center; gap: 8px; }
 .explorer-table { overflow-x: auto; margin-top: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -663,6 +664,7 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
       rows.forEach(function (r) {
         var tr = document.createElement("tr");
         var c1 = document.createElement("td");
+        c1.className = "dot-cell";
         c1.appendChild(dot(r.color));
         c1.appendChild(document.createTextNode(" " + r.label));
         var c2 = document.createElement("td");
@@ -700,6 +702,7 @@ footer { color: var(--secondary); font-size: 12px; text-align: center; padding: 
       cells.forEach(function (cell, i) {
         var td = document.createElement("td");
         if (i === 1) {
+          td.className = "dot-cell";
           td.appendChild(dot(colorFor("sentiment_type", p.sentiment_type)));
           td.appendChild(document.createTextNode(" " + label("sentiment_type", p.sentiment_type)));
         } else {
