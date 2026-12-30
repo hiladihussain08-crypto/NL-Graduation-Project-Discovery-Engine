@@ -2,6 +2,19 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FIELDS, FIELD_KEYS, FieldKey, getField, labelFor } from "@/lib/codebook";
+import {
+  CAUTION_LINE,
+  CHART_FIELDS,
+  DASH_COLORS,
+  EXPLORER_FILTERS,
+  HIDE_UNCLEAR_LABEL,
+  KPI_HELPERS,
+  UNCLEAR_VALUE,
+  colorFor,
+  countRows,
+  pct,
+  CountRow,
+} from "@/lib/analytics";
 import { Item, Tagged, agreement, countBy, crosstab, effective, needsALook, rankOpportunities } from "@/lib/analyze";
 import { parseCSV, toCSV } from "@/lib/csv";
 import { buildDashboardHtml, DashboardPost } from "@/lib/dashboardHtml";
@@ -50,16 +63,85 @@ function TextLink({ onClick, children, className = "" }: { onClick: () => void; 
 
 function Bars({ counts, field }: { counts: Record<string, number>; field: FieldKey }) {
   const total = Object.values(counts).reduce((s, n) => s + n, 0) || 1;
-  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const entries = Object.entries(counts).sort(
+    (a, b) => Number(a[0] === UNCLEAR_VALUE) - Number(b[0] === UNCLEAR_VALUE) || b[1] - a[1],
+  );
   return (
     <div>
       {entries.map(([v, n]) => (
         <div className="bar-row" key={v}>
           <span className="bar-label">{labelFor(field, v)}</span>
           <div className="bar-track" role="presentation">
-            <div className="bar-fill" style={{ width: `${(n / total) * 100}%` }} />
+            <div
+              className="bar-fill"
+              style={{ width: `${(n / total) * 100}%`, background: v === UNCLEAR_VALUE ? DASH_COLORS.grey : undefined }}
+            />
           </div>
           <span className="bar-count">{n} of {total}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MoodDonut({ rows, total }: { rows: CountRow[]; total: number }) {
+  const radius = 54;
+  const circumference = 2 * Math.PI * radius;
+  let offset = 0;
+  return (
+    <div className="donut-wrap">
+      <svg className="donut" viewBox="0 0 140 140" role="img" aria-label="Mood breakdown">
+        <circle cx="70" cy="70" r={radius} fill="none" stroke="var(--track)" strokeWidth="20" />
+        {rows.map((r) => {
+          const dash = total ? (r.count / total) * circumference : 0;
+          const el = (
+            <circle
+              key={r.value}
+              cx="70"
+              cy="70"
+              r={radius}
+              fill="none"
+              stroke={r.color}
+              strokeWidth="20"
+              strokeDasharray={`${dash} ${circumference - dash}`}
+              strokeDashoffset={-offset}
+              transform="rotate(-90 70 70)"
+            />
+          );
+          offset += dash;
+          return el;
+        })}
+        <text x="70" y="67" textAnchor="middle" className="donut-total">{total}</text>
+        <text x="70" y="84" textAnchor="middle" className="donut-caption">posts</text>
+      </svg>
+      <ul className="donut-legend">
+        {rows.length === 0 ? (
+          <li className="muted small">No posts in this selection.</li>
+        ) : (
+          rows.map((r) => (
+            <li key={r.value}>
+              <span className="legend-dot" style={{ background: r.color }} aria-hidden="true" />
+              <span>{r.label}</span>
+              <strong>{r.count} · {r.percent}%</strong>
+            </li>
+          ))
+        )}
+      </ul>
+    </div>
+  );
+}
+
+function ChartBars({ rows, total }: { rows: CountRow[]; total: number }) {
+  if (!total) return <p className="muted small">No posts in this selection.</p>;
+  return (
+    <div>
+      {rows.map((r) => (
+        <div className="bar-row chart-bar-row" key={r.value}>
+          <span className="bar-label">{r.label}</span>
+          <div className="bar-track" role="presentation">
+            <div className="bar-fill" style={{ width: `${(r.count / total) * 100}%`, background: r.color }} />
+          </div>
+          <span className="bar-count">{r.count} · {r.percent}%</span>
         </div>
       ))}
     </div>
@@ -110,6 +192,10 @@ export default function Home() {
   const [needThemes, setNeedThemes] = useState<NeedTheme[]>([]);
   const [needThemesError, setNeedThemesError] = useState("");
   const [theme, setTheme] = useState<Theme>("dark");
+  const [explorer, setExplorer] = useState<Record<string, string>>(() =>
+    Object.fromEntries(EXPLORER_FILTERS.map((f) => [f.id, ""])),
+  );
+  const [hideUnclear, setHideUnclear] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -387,35 +473,112 @@ export default function Home() {
     setTagged((prev) => prev.map((t) => (t.id === id ? { ...t, gold: { ...(t.gold ?? {}), [key]: value || undefined } } : t)));
   }
 
-  const opps = useMemo(() => rankOpportunities(done, influence), [done, influence]);
   const agree = useMemo(() => agreement(done, GOLD_FIELDS), [done]);
   const goldCount = done.filter((t) => t.gold && Object.keys(t.gold).length).length;
   const corrected = done.filter((t) => t.overrides && Object.keys(t.overrides).length);
   const lowConf = done.filter((t) => t.confidence === "low").length;
   const needsReview = useMemo(() => tagged.filter(needsALook), [tagged]);
   const reviewItems = showAllReview || needsReview.length === 0 ? tagged : needsReview;
+  const filtered = useMemo(
+    () =>
+      done.filter((t) => {
+        const f = effective(t);
+        return EXPLORER_FILTERS.every((ef) => !explorer[ef.id] || f[ef.field] === explorer[ef.id]);
+      }),
+    [done, explorer],
+  );
+  const hasFilters = Object.values(explorer).some(Boolean);
+  const opps = useMemo(() => rankOpportunities(filtered, influence), [filtered, influence]);
   const stuckTotal = opps.reduce((sum, o) => sum + o.count, 0);
   const top = opps[0];
-  const needItems = useMemo(() => done.filter((t) => t.notes?.unmet_need?.trim()), [done]);
+  const kpis = [
+    { label: "Posts analyzed", count: filtered.length, help: KPI_HELPERS.posts },
+    {
+      label: "Positive posts",
+      count: filtered.filter((t) => effective(t).sentiment_type === "success").length,
+      help: KPI_HELPERS.positive,
+    },
+    {
+      label: "Complaints",
+      count: filtered.filter((t) => effective(t).sentiment_type === "complaint").length,
+      help: KPI_HELPERS.complaints,
+    },
+    {
+      label: "Settled smoothly",
+      count: filtered.filter((t) => effective(t).stuck_step === "settled_smoothly").length,
+      help: KPI_HELPERS.settled,
+    },
+    {
+      label: "Needs people mention",
+      count: filtered.filter((t) => t.notes?.unmet_need?.trim()).length,
+      help: KPI_HELPERS.needs,
+    },
+  ];
+  const charts = CHART_FIELDS.map((c) => ({
+    ...c,
+    ...countRows(filtered, c.field, (t) => effective(t)[c.field], hideUnclear),
+  }));
+  const needItems = useMemo(() => filtered.filter((t) => t.notes?.unmet_need?.trim()), [filtered]);
   const needThemesRanked = useMemo(() => {
-    const byId = new Map(done.map((t) => [t.id, t]));
+    const byId = new Map(filtered.map((t) => [t.id, t]));
     return needThemes
       .map((th) => {
-        const members = th.ids.map((id) => byId.get(id)).filter((t): t is Tagged => !!t && !t.error);
+        const members = th.ids.map((id) => byId.get(id)).filter((t): t is Tagged => !!t && !!t.notes?.unmet_need?.trim());
         const example = members.find((t) => t.notes?.unmet_need?.trim())?.notes.unmet_need ?? "";
-        return { ...th, count: members.length, example };
+        return { ...th, count: members.length, example, members };
       })
       .filter((t) => t.count > 0)
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
-  }, [needThemes, done]);
-  const sentimentCounts = countBy(done, "sentiment_type");
+  }, [needThemes, filtered]);
+  // Every post with an unmet need appears under its theme; leftovers go under "Other".
+  const groupedNeeds = useMemo(() => {
+    const assigned = new Set<string>();
+    const groups = needThemesRanked.map((th) => {
+      th.members.forEach((m) => assigned.add(m.id));
+      return { name: th.name, description: th.description, members: th.members };
+    });
+    const other = needItems.filter((t) => !assigned.has(t.id));
+    if (other.length) {
+      groups.push({ name: "Other", description: "Needs that did not fit another theme.", members: other });
+    }
+    return groups;
+  }, [needThemesRanked, needItems]);
+  const sentimentCounts = countBy(filtered, "sentiment_type");
   const sentimentTotal = Object.values(sentimentCounts).reduce((a, b) => a + b, 0);
   const sentimentOrder: { value: string; label: string; status: "error" | "warning" | "success" }[] = [
-    { value: "complaint", label: "Complaint", status: "error" },
-    { value: "neutral", label: "Neutral story / question", status: "warning" },
-    { value: "success", label: "Success story", status: "success" },
+    { value: "complaint", label: labelFor("sentiment_type", "complaint"), status: "error" },
+    { value: "neutral", label: labelFor("sentiment_type", "neutral"), status: "warning" },
+    { value: "success", label: labelFor("sentiment_type", "success"), status: "success" },
   ];
+
+  function clearFilters() {
+    setExplorer(Object.fromEntries(EXPLORER_FILTERS.map((f) => [f.id, ""])));
+  }
+
+  function exportFilteredTable() {
+    const head = ["id", "mood", "group", "stuck_step", "unmet_need", "what_was_said"];
+    const rows = filtered.map((t) => {
+      const f = effective(t);
+      return [
+        t.id,
+        labelFor("sentiment_type", f.sentiment_type),
+        labelFor("group_type", f.group_type),
+        labelFor("stuck_step", f.stuck_step),
+        t.notes?.unmet_need ?? "",
+        t.notes?.what_was_said ?? "",
+      ];
+    });
+    download("explorer-table.csv", toCSV([head, ...rows]));
+  }
+
+  function exportNeeds() {
+    const head = ["theme", "id", "unmet_need", "what_was_said"];
+    const rows = groupedNeeds.flatMap((g) =>
+      g.members.map((t) => [g.name, t.id, t.notes?.unmet_need ?? "", t.notes?.what_was_said ?? ""]),
+    );
+    download("needs-people-mention.csv", toCSV([head, ...rows]));
+  }
 
   function exportResults() {
     const head = ["id", "source", "text", ...FIELD_KEYS.map((k) => `ai_${k}`), ...FIELD_KEYS.map((k) => `final_${k}`), "what_was_said", "unmet_need", "reason", "quote", "confidence", "correction_note"];
@@ -451,7 +614,7 @@ export default function Home() {
     const date = new Date().toISOString().slice(0, 10);
     const html = buildDashboardHtml({
       posts,
-      themes: needThemesRanked.map((th) => ({ name: th.name, description: th.description, ids: th.ids })),
+      themes: needThemes.map((th) => ({ name: th.name, description: th.description, ids: th.ids })),
       influence,
       hasDemoPosts: done.some((t) => /demo|synthetic/i.test(t.source)),
       date,
@@ -602,6 +765,18 @@ export default function Home() {
               </div>
             )}
 
+            <div className="kpi-grid" aria-label="Headline numbers">
+              {kpis.map((k) => (
+                <div className="card kpi-card" key={k.label}>
+                  <div className="kpi-label">{k.label}</div>
+                  <div className="kpi-value">
+                    {k.count} <span className="kpi-pct">{pct(k.count, filtered.length)}%</span>
+                  </div>
+                  <p className="kpi-help">{k.help}</p>
+                </div>
+              ))}
+            </div>
+
             <div className="card">
               <h2>Where to focus first</h2>
               {top ? (
@@ -615,6 +790,67 @@ export default function Home() {
               ) : (
                 <p className="muted" style={{ marginTop: 16 }}>No stuck posts yet.</p>
               )}
+            </div>
+
+            <div className="filter-switch-row">
+              <button
+                type="button"
+                id="hide-unclear"
+                role="switch"
+                aria-checked={hideUnclear}
+                className="theme-switch filter-switch"
+                onClick={() => setHideUnclear((v) => !v)}
+              >
+                <span className="theme-switch-track" aria-hidden="true">
+                  <span className="theme-switch-thumb" />
+                </span>
+                <span className="filter-switch-label">{HIDE_UNCLEAR_LABEL}</span>
+              </button>
+            </div>
+
+            <div className="chart-grid">
+              {charts.map((c) => (
+                <div className="card chart-card" key={c.field}>
+                  <h2>{c.title}</h2>
+                  {c.kind === "donut" ? (
+                    <MoodDonut rows={c.rows} total={c.total} />
+                  ) : (
+                    <ChartBars rows={c.rows} total={c.total} />
+                  )}
+                  <p className="clear-note">{c.clearLine}</p>
+                </div>
+              ))}
+            </div>
+
+            <p className="caution-line">{CAUTION_LINE}</p>
+
+            <div className="count-tables">
+              {charts.map((c) => (
+                <div className="card count-table-card" key={c.field}>
+                  <h3>{c.title}</h3>
+                  <table>
+                    <thead>
+                      <tr><th>Label</th><th>Count</th><th>Percent</th></tr>
+                    </thead>
+                    <tbody>
+                      {c.rows.length === 0 ? (
+                        <tr><td colSpan={3} className="muted">No posts in this selection.</td></tr>
+                      ) : (
+                        c.rows.map((r) => (
+                          <tr key={r.value}>
+                            <td>
+                              <span className="legend-dot" style={{ background: r.color }} aria-hidden="true" />
+                              {r.label}
+                            </td>
+                            <td>{r.count}</td>
+                            <td>{r.percent}%</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
             </div>
 
             <div className="card">
@@ -692,6 +928,106 @@ export default function Home() {
             )}
 
             <div className="card">
+              <div className="row-between">
+                <h2>Explore posts</h2>
+                <div className="row">
+                  <strong id="matches">{filtered.length} matches</strong>
+                  <button type="button" className="text-link" onClick={clearFilters} disabled={!hasFilters}>
+                    Clear filters
+                  </button>
+                  <button type="button" className="text-link" onClick={exportFilteredTable}>
+                    Download filtered table (CSV)
+                  </button>
+                </div>
+              </div>
+              <div className="filter-grid">
+                {EXPLORER_FILTERS.map((f) => (
+                  <label className="filter-field" key={f.id}>
+                    {f.label}
+                    <select
+                      id={f.id}
+                      value={explorer[f.id]}
+                      onChange={(e) => setExplorer((prev) => ({ ...prev, [f.id]: e.target.value }))}
+                    >
+                      <option value="">All</option>
+                      {getField(f.field).values.map((v) => (
+                        <option key={v.value} value={v.value}>{v.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+              <div className="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Mood</th>
+                      <th>Group</th>
+                      <th>Stuck step</th>
+                      <th>Unmet need</th>
+                      <th>What was said</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.length === 0 ? (
+                      <tr><td colSpan={6} className="muted">No posts match these filters.</td></tr>
+                    ) : (
+                      filtered.map((t) => {
+                        const f = effective(t);
+                        return (
+                          <tr key={t.id}>
+                            <td>{t.id}</td>
+                            <td>
+                              <span className="legend-dot" style={{ background: colorFor("sentiment_type", f.sentiment_type) }} aria-hidden="true" />
+                              {labelFor("sentiment_type", f.sentiment_type)}
+                            </td>
+                            <td>{labelFor("group_type", f.group_type)}</td>
+                            <td>{labelFor("stuck_step", f.stuck_step)}</td>
+                            <td>{t.notes?.unmet_need?.trim() || "—"}</td>
+                            <td>{t.notes?.what_was_said?.trim() || "—"}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="row-between">
+                <h2>Needs people mention</h2>
+                <button type="button" className="text-link" onClick={exportNeeds}>
+                  Download needs (CSV)
+                </button>
+              </div>
+              <p className="muted small">{needItems.length} posts with an unmet need</p>
+              {groupedNeeds.length === 0 ? (
+                <p className="muted">No unmet needs mentioned in this selection.</p>
+              ) : (
+                <div>
+                  {groupedNeeds.map((g) => (
+                    <div className="theme-row" key={g.name}>
+                      <div className="theme-head">
+                        <h3>{g.name}</h3>
+                        <span className="bar-count">{g.members.length} posts</span>
+                      </div>
+                      {g.description && <div className="theme-description">{g.description}</div>}
+                      <ul className="needs-list">
+                        {g.members.map((t) => (
+                          <li key={t.id}>
+                            <span className="muted small">{t.id}: </span>{t.notes.unmet_need}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card">
               <h2>What people posted</h2>
               <div className="stacked-bar" role="presentation">
                 {sentimentOrder.map((s) => {
@@ -724,32 +1060,32 @@ export default function Home() {
               <div className="details-body">
                 <div className="details-section">
                   <h3>How people paid</h3>
-                  <Bars counts={countBy(done, "settle_method")} field="settle_method" />
+                  <Bars counts={countBy(filtered, "settle_method")} field="settle_method" />
                 </div>
                 <div className="details-section">
                   <h3>Do they trust the balances?</h3>
-                  <Bars counts={countBy(done, "trust_signal")} field="trust_signal" />
+                  <Bars counts={countBy(filtered, "trust_signal")} field="trust_signal" />
                 </div>
                 <div className="details-section">
                   <h3>Did it feel awkward?</h3>
-                  <Bars counts={countBy(done, "awkwardness")} field="awkwardness" />
+                  <Bars counts={countBy(filtered, "awkwardness")} field="awkwardness" />
                 </div>
                 <div className="details-section">
                   <h3>What they expected</h3>
-                  <Bars counts={countBy(done, "expectation")} field="expectation" />
+                  <Bars counts={countBy(filtered, "expectation")} field="expectation" />
                 </div>
                 <div className="details-section">
                   <h3>How long it took</h3>
-                  <Bars counts={countBy(done, "time_to_settle")} field="time_to_settle" />
+                  <Bars counts={countBy(filtered, "time_to_settle")} field="time_to_settle" />
                 </div>
                 <div className="details-section">
                   <h3>Who posted</h3>
-                  <Bars counts={countBy(done, "role")} field="role" />
+                  <Bars counts={countBy(filtered, "role")} field="role" />
                 </div>
                 <div className="details-section">
                   <h3>What people say to each other</h3>
                   <ul className="note-list">
-                    {done.filter((t) => t.notes?.what_was_said?.trim()).slice(0, 5).map((t) => (
+                    {filtered.filter((t) => t.notes?.what_was_said?.trim()).slice(0, 5).map((t) => (
                       <li key={t.id}>
                         <span className="muted small">{t.id}: </span>“{t.notes.what_was_said}”
                       </li>
@@ -785,7 +1121,7 @@ export default function Home() {
                         </tr>
                       </thead>
                       <tbody>
-                        {Object.entries(crosstab(done, xRow, "stuck_step")).map(([r, cols]) => (
+                        {Object.entries(crosstab(filtered, xRow, "stuck_step")).map(([r, cols]) => (
                           <tr key={r}>
                             <td>{labelFor(xRow, r)}</td>
                             {getField("stuck_step").values.map((v) => (

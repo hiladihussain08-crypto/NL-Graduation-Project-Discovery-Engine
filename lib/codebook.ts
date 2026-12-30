@@ -45,7 +45,7 @@ export const FIELDS: FieldDef[] = [
       { value: "colleagues", label: "Colleagues", definition: "Office lunches, team outings, work trips." },
       { value: "family", label: "Family", definition: "Parents, siblings or relatives sharing a cost." },
       { value: "friends_other", label: "Friends (other)", definition: "Friends splitting dinners, events or parties that are not a trip." },
-      { value: "unclear", label: "Unclear", definition: "The group type is not stated or cannot be inferred." },
+      { value: "unclear", label: "Can't tell from the post", definition: "The group type is not stated or cannot be inferred." },
     ],
   },
   {
@@ -60,7 +60,7 @@ export const FIELDS: FieldDef[] = [
       { value: "payment_friction", label: "Paying itself was hard", definition: "Trouble in the act of paying: split into many small payments, payer not reachable, UPI limits or failures, cash only." },
       { value: "paid_not_recorded", label: "Paid but not marked settled", definition: "Money was paid (often outside the app) but the balance still showed as open, or nobody marked it." },
       { value: "settled_smoothly", label: "Settled smoothly", definition: "The post describes it settling quickly with no real obstacle." },
-      { value: "unclear", label: "Unclear", definition: "Not enough information to tell where it got stuck." },
+      { value: "unclear", label: "Can't tell from the post", definition: "Not enough information to tell where it got stuck." },
     ],
   },
   {
@@ -86,7 +86,7 @@ export const FIELDS: FieldDef[] = [
       { value: "debtor", label: "Debtor / owes money", definition: "Owes a share to someone else." },
       { value: "organizer", label: "Organizer", definition: "Keeps the group's accounts or chases others as the one in charge." },
       { value: "observer", label: "Observer", definition: "Comments in general with no personal stake." },
-      { value: "unclear", label: "Unclear", definition: "Role not stated." },
+      { value: "unclear", label: "Can't tell from the post", definition: "Role not stated." },
     ],
   },
   {
@@ -139,7 +139,7 @@ export const FIELDS: FieldDef[] = [
       { value: "app_tracks", label: "App keeps count", definition: "Added it so the app would track who owes what." },
       { value: "app_reminds", label: "App chases", definition: "Expected the app to remind or chase people." },
       { value: "no_expectation", label: "No expectation", definition: "Added it with no particular expectation." },
-      { value: "unclear", label: "Unclear", definition: "Not stated or inferable." },
+      { value: "unclear", label: "Can't tell from the post", definition: "Not stated or inferable." },
     ],
   },
   {
